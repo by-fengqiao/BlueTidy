@@ -1,0 +1,10 @@
+[package]
+name = "bluetidy-asset-model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+

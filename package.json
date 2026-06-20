@@ -1,0 +1,12 @@
+{
+  "name": "blue-tidy",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "pnpm -C apps/desktop dev",
+    "build": "pnpm -C apps/desktop build",
+    "tauri": "pnpm -C apps/desktop tauri",
+    "test": "cargo test --workspace"
+  },
+  "packageManager": "pnpm@10.33.0"
+}

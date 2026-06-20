@@ -1,0 +1,17 @@
+[package]
+name = "bluetidy-smoke"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "bluetidy-smoke"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+bluetidy-asset-model = { path = "../asset-model" }
+bluetidy-collector = { path = "../collector" }
+bluetidy-migrator = { path = "../migrator" }
+tempfile.workspace = true
+

@@ -1,0 +1,41 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "BlueTidy",
+  "version": "0.1.0",
+  "identifier": "dev.bluetidy.app",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:1420",
+    "beforeDevCommand": "pnpm dev",
+    "beforeBuildCommand": "pnpm build"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "BlueTidy",
+        "label": "main",
+        "width": 1360,
+        "height": 840,
+        "minWidth": 1040,
+        "minHeight": 640,
+        "resizable": true,
+        "dragDropEnabled": false
+      }
+    ],
+    "security": { "csp": null }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "Utility",
+    "shortDescription": "Windows software asset governance and safe migration",
+    "longDescription": "BlueTidy discovers Windows software assets, explains migration risk, moves supported MSI/EXE applications with junctions, and records rollback transactions.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ]
+  }
+}
+

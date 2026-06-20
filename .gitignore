@@ -1,0 +1,13 @@
+node_modules/
+target/
+dist/
+.vite/
+output/
+test-results/
+.playwright-cli/
+*.log
+*.tsbuildinfo
+apps/desktop/src-tauri/target/
+apps/desktop/dist/
+apps/desktop/vite.config.js
+apps/desktop/vite.config.d.ts
