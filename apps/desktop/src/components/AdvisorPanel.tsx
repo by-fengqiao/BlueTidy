@@ -167,13 +167,16 @@ export function AdvisorPanel({ asset, detail, ai, variant = 'detail', onOpenClea
               <span>选一个问题，或直接输入。</span>
             </div>
           )}
-          {err && <div className="error-line">{err}</div>}
+          {err && <div className="error-line" role="status" aria-live="polite">{err}</div>}
           <div className="ask-row side-ask-row">
             <input
+              name="advisorQuestion"
+              aria-label="向 TidyPilot 提问"
+              autoComplete="off"
               value={question}
               onChange={(event) => setQuestion(event.target.value)}
               onKeyDown={(event) => { if (event.key === 'Enter') ask(question, activePrompt); }}
-              placeholder={ai ? '继续问' : '问本地规则'}
+              placeholder={ai ? '继续问…' : '问本地规则…'}
             />
             <button type="button" className="primary icon-text" onClick={() => ask(question, activePrompt)} disabled={busy}>
               <Send size={14} /> {busy ? '分析' : '发送'}

@@ -21,7 +21,7 @@ import {
   Wrench,
   type LucideIcon,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { formatBytes, riskLabel, sourceLabel, supportLabel } from '../format';
 import type { MigrationSupport, RiskLevel, SoftwareAsset, SupportFilter } from '../types';
 
@@ -87,6 +87,7 @@ export function AssetTable({
   onBatchClear,
 }: Props) {
   const [sortKey, setSortKey] = useState<SortKey>('size');
+  const [visibleCount, setVisibleCount] = useState(100);
 
   const sortedAssets = useMemo(() => {
     return [...assets].sort((left, right) => {
@@ -98,6 +99,10 @@ export function AssetTable({
       return left.name.localeCompare(right.name, 'zh-CN');
     });
   }, [assets, sortKey]);
+
+  useEffect(() => {
+    setVisibleCount(100);
+  }, [assets, query, filter, sortKey]);
 
   const stats = useMemo(() => {
     return assets.reduce(
@@ -116,7 +121,7 @@ export function AssetTable({
       <div className="asset-tools">
         <label className="search-box">
           <Search size={14} />
-          <input value={query} onChange={(event) => onQuery(event.target.value)} placeholder="搜索软件、厂商、版本、路径" />
+          <input name="assetSearch" aria-label="搜索软件资产" autoComplete="off" value={query} onChange={(event) => onQuery(event.target.value)} placeholder="搜索软件、厂商、版本、路径…" />
         </label>
         <div className="asset-overview" aria-label="资产统计">
           <span><HardDrive size={13} /> {stats.total} 项</span>
@@ -166,11 +171,21 @@ export function AssetTable({
             没有匹配的软件资产
           </div>
         )}
-        {sortedAssets.map((asset) => (
+        {sortedAssets.slice(0, visibleCount).map((asset) => (
           <div
             key={asset.id}
             className={clsx('asset-row', `support-${asset.migration.support}`, selectedId === asset.id && 'selected')}
             onClick={() => onSelect(asset)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                onSelect(asset);
+              }
+            }}
+            role="button"
+            tabIndex={0}
+            aria-label={`查看 ${asset.name} 的治理详情`}
+            aria-pressed={selectedId === asset.id}
             title={asset.install_location ?? asset.name}
           >
             <div className="asset-name-cell">
@@ -201,6 +216,11 @@ export function AssetTable({
             </div>
           </div>
         ))}
+        {sortedAssets.length > visibleCount && (
+          <button type="button" className="asset-load-more" onClick={() => setVisibleCount((count) => count + 100)}>
+            显示更多（剩余 {sortedAssets.length - visibleCount} 项）
+          </button>
+        )}
       </div>
     </div>
   );
@@ -218,7 +238,7 @@ function AssetIcon({ asset }: { asset: SoftwareAsset }) {
   if (asset.display_icon && isLikelyImagePath(asset.display_icon)) {
     return (
       <span className="asset-icon asset-icon-real">
-        <img src={asset.display_icon} alt="" />
+        <img src={asset.display_icon} alt="" width="36" height="36" loading="lazy" />
         <span className="asset-icon-mark">{mark}</span>
       </span>
     );
@@ -280,7 +300,15 @@ function isLikelyImagePath(value: string): boolean {
   return /\.(png|jpg|jpeg|webp|gif|svg)$/i.test(value);
 }
 
-export function AssetQuickActions({ asset }: { asset: SoftwareAsset | null }) {
+export function AssetQuickActions({
+  asset,
+  onOpenAssetFolder,
+  onCopyError,
+}: {
+  asset: SoftwareAsset | null;
+  onOpenAssetFolder: (asset: SoftwareAsset) => Promise<void>;
+  onCopyError: (error: unknown) => void;
+}) {
   if (!asset) return null;
   return (
     <div className="quick-actions">
@@ -288,8 +316,16 @@ export function AssetQuickActions({ asset }: { asset: SoftwareAsset | null }) {
         type="button"
         className="icon-action"
         title="复制安装路径"
+        aria-label="复制安装路径"
         disabled={!asset.install_location}
-        onClick={() => asset.install_location && navigator.clipboard?.writeText(asset.install_location)}
+        onClick={() => {
+          if (!asset.install_location) return;
+          if (!navigator.clipboard) {
+            onCopyError(new Error('当前环境不支持剪贴板访问。'));
+            return;
+          }
+          navigator.clipboard.writeText(asset.install_location).catch(onCopyError);
+        }}
       >
         <Copy size={14} />
       </button>
@@ -297,7 +333,9 @@ export function AssetQuickActions({ asset }: { asset: SoftwareAsset | null }) {
         type="button"
         className="icon-action"
         title="安装目录"
-        disabled
+        aria-label="打开安装目录"
+        disabled={!asset.install_location}
+        onClick={() => onOpenAssetFolder(asset)}
       >
         <FolderOpen size={14} />
       </button>

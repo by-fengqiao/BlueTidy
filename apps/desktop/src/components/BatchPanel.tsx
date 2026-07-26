@@ -31,7 +31,7 @@ interface BatchItem {
 interface Props {
   assets: SoftwareAsset[];
   targetRoot: string;
-  onTransactionsChanged: () => void;
+  onTransactionsChanged: () => Promise<void>;
 }
 
 export function BatchPanel({ assets, targetRoot, onTransactionsChanged }: Props) {
@@ -134,9 +134,16 @@ export function BatchPanel({ assets, targetRoot, onTransactionsChanged }: Props)
             patchItem(current.id, { status: 'done', message: '迁移完成' });
             await onTransactionsChanged();
           } else if (current.mode === 'cleanup' && current.cleanupPlan) {
-            const ids = current.cleanupPlan.candidates.map((candidate) => candidate.id);
+            const ids = current.cleanupPlan.candidates
+              .filter((candidate) => candidate.default_selected && candidate.action !== 'analyze_only')
+              .map((candidate) => candidate.id);
+            if (ids.length === 0) {
+              patchItem(current.id, { status: 'skipped', message: '没有可默认执行的安全清理项' });
+              continue;
+            }
             const result = await api.executeCleanup(current.asset.id, ids);
             patchItem(current.id, { status: 'done', message: `已清理 ${formatBytes(result.removed_bytes)}`, bytes: result.removed_bytes });
+            await onTransactionsChanged();
           }
         } catch (error) {
           patchItem(current.id, { status: 'failed', message: String(error) });
@@ -194,7 +201,7 @@ export function BatchPanel({ assets, targetRoot, onTransactionsChanged }: Props)
 
       <div className="governance-card batch-list-card">
         <div className="card-title"><ListChecks size={15} /> 队列明细</div>
-        <div className="batch-list">
+        <div className="batch-list" aria-live="polite">
           {items.length === 0 && (
             <div className="empty-line">先在左侧资产库多选软件，再生成迁移或瘦身队列。</div>
           )}

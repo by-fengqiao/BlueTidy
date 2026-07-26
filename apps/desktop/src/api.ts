@@ -1,74 +1,84 @@
 import { invoke } from '@tauri-apps/api/core';
 import { isTauri } from './env';
 import { normalizeSettings, type AppSettings } from './settings';
-import {
-  mockAdvisor,
-  mockCleanupPlan,
-  mockCleanupResult,
-  mockDetail,
-  mockPlan,
-  mockScanResult,
-  mockTransaction,
-} from './mock';
 import type {
   AdvisorReply,
   AdvisorRequest,
   AssetDetail,
   CleanupPlan,
   CleanupResult,
+  FolderUsageScan,
+  FolderScanSnapshotSummary,
   MigrationPlan,
   MigrationTransaction,
   RollbackResult,
   ScanResult,
+  SoftwareAsset,
 } from './types';
-
-let mockTransactions: MigrationTransaction[] = [];
 
 export const api = {
   async scanAssets(): Promise<ScanResult> {
-    if (!isTauri) return delayed(mockScanResult, 360);
+    requireNativeRuntime();
     return invoke('scan_assets');
   },
   async getAssetDetail(assetId: string): Promise<AssetDetail> {
-    if (!isTauri) return delayed(mockDetail(assetId), 120);
+    requireNativeRuntime();
     return invoke('get_asset_detail', { assetId });
   },
   async buildMigrationPlan(assetId: string, targetRoot: string): Promise<MigrationPlan> {
-    if (!isTauri) return delayed(mockPlan(assetId, targetRoot), 160);
+    requireNativeRuntime();
     return invoke('build_migration_plan', { assetId, targetRoot });
   },
+  async registerFolderMigrationSource(sourcePath: string): Promise<SoftwareAsset> {
+    requireNativeRuntime();
+    return invoke('register_folder_migration_source', { sourcePath });
+  },
+  async scanFolderUsage(sourcePath: string, force = false): Promise<FolderUsageScan> {
+    requireNativeRuntime();
+    return invoke('scan_folder_usage', { sourcePath, force });
+  },
+  async cancelFolderScan(): Promise<void> {
+    requireNativeRuntime();
+    return invoke('cancel_folder_scan');
+  },
+  async exportFolderScan(sourcePath: string, destinationPath: string): Promise<void> {
+    requireNativeRuntime();
+    return invoke('export_folder_scan', { sourcePath, destinationPath });
+  },
+  async listFolderScanSnapshots(sourcePath: string): Promise<FolderScanSnapshotSummary[]> {
+    requireNativeRuntime();
+    return invoke('list_folder_scan_snapshots', { sourcePath });
+  },
+  async loadFolderScanSnapshot(snapshotId: string): Promise<FolderUsageScan> {
+    requireNativeRuntime();
+    return invoke('load_folder_scan_snapshot', { snapshotId });
+  },
   async executeMigration(plan: MigrationPlan): Promise<MigrationTransaction> {
-    if (!isTauri) {
-      const tx = mockTransaction(plan);
-      mockTransactions = [tx, ...mockTransactions];
-      return delayed(tx, 520);
-    }
-    return invoke('execute_migration', { plan });
+    requireNativeRuntime();
+    return invoke('execute_migration', { planId: plan.id });
+  },
+  async openAssetLocation(assetId: string): Promise<void> {
+    requireNativeRuntime();
+    return invoke('open_asset_location', { assetId });
   },
   async rollbackTransaction(transactionId: string): Promise<RollbackResult> {
-    if (!isTauri) {
-      const tx = mockTransactions.find((item) => item.id === transactionId);
-      if (!tx) throw new Error('transaction not found');
-      tx.status = 'rolled_back';
-      tx.updated_at = new Date().toISOString();
-      return delayed({ transaction: tx, restored: true, message: '预览事务已回滚。' }, 300);
-    }
+    requireNativeRuntime();
     return invoke('rollback_transaction', { transactionId });
   },
   async listTransactions(): Promise<MigrationTransaction[]> {
-    if (!isTauri) return delayed(mockTransactions, 100);
+    requireNativeRuntime();
     return invoke('list_transactions');
   },
   async buildCleanupPlan(assetId: string): Promise<CleanupPlan> {
-    if (!isTauri) return delayed(mockCleanupPlan(assetId), 180);
+    requireNativeRuntime();
     return invoke('build_cleanup_plan', { assetId });
   },
   async executeCleanup(assetId: string, candidateIds: string[]): Promise<CleanupResult> {
-    if (!isTauri) return delayed(mockCleanupResult(assetId, candidateIds), 420);
+    requireNativeRuntime();
     return invoke('execute_cleanup', { assetId, candidateIds });
   },
   async advisorChat(request: AdvisorRequest): Promise<AdvisorReply> {
-    if (!isTauri) return delayed(mockAdvisor(request.asset, request.prompt_id, request.question), 260);
+    requireNativeRuntime();
     return invoke('advisor_chat', { request });
   },
   async loadSettings(): Promise<AppSettings> {
@@ -86,7 +96,7 @@ export const api = {
       targetRoot: value.target_root ?? '',
       ai: value.ai ?? null,
       reminderHours: value.reminder_hours ?? undefined,
-      locale: value.locale === 'en-US' ? 'en-US' : 'zh-CN',
+      locale: 'zh-CN',
     });
   },
   async saveSettings(settings: AppSettings): Promise<void> {
@@ -105,6 +115,8 @@ export const api = {
   },
 };
 
-function delayed<T>(value: T, ms: number): Promise<T> {
-  return new Promise((resolve) => window.setTimeout(() => resolve(value), ms));
+function requireNativeRuntime(): void {
+  if (!isTauri) {
+    throw new Error('需要在 BlueTidy Windows 桌面应用中运行，浏览器预览不提供模拟业务数据。');
+  }
 }

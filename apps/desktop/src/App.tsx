@@ -2,19 +2,11 @@ import { open } from '@tauri-apps/plugin-dialog';
 import clsx from 'clsx';
 import {
   Bot,
-  Boxes,
-  BrushCleaning,
   ChevronRight,
   Folder,
-  History,
-  LayoutDashboard,
-  ListChecks,
   PanelLeftClose,
   PanelLeftOpen,
-  PanelRightClose,
-  PanelRightOpen,
   RefreshCw,
-  Route,
   ScanLine,
   Settings,
   Sparkles,
@@ -30,42 +22,11 @@ import { BatchPanel } from './components/BatchPanel';
 import { CleanupPanel } from './components/CleanupPanel';
 import { DashboardPanel } from './components/DashboardPanel';
 import { GovernancePanel } from './components/GovernancePanel';
+import { FolderMigrationPanel } from './components/FolderMigrationPanel';
 import { Logo } from './components/Logo';
 import { SettingsModal } from './components/SettingsModal';
 import type { AssetDetail, ScanResult, SoftwareAsset, SupportFilter, MigrationTransaction } from './types';
-
-type FocusView = 'dashboard' | 'assets' | 'cleanup' | 'migration' | 'batch' | 'transactions';
-
-type FocusItem = {
-  id: FocusView;
-  label: string;
-  desc: string;
-  icon: typeof Boxes;
-};
-
-const focusItemsZh: FocusItem[] = [
-  { id: 'dashboard', label: '首页', desc: '概览', icon: LayoutDashboard },
-  { id: 'assets', label: '资产', desc: '证据', icon: Boxes },
-  { id: 'cleanup', label: '瘦身', desc: '缓存', icon: BrushCleaning },
-  { id: 'migration', label: '迁移', desc: '计划', icon: Route },
-  { id: 'batch', label: '批量', desc: '队列', icon: ListChecks },
-  { id: 'transactions', label: '回滚', desc: '事务', icon: History },
-];
-
-const focusItemsEn: FocusItem[] = [
-  { id: 'dashboard', label: 'Home', desc: 'Overview', icon: LayoutDashboard },
-  { id: 'assets', label: 'Assets', desc: 'Evidence', icon: Boxes },
-  { id: 'cleanup', label: 'Slim', desc: 'Cache', icon: BrushCleaning },
-  { id: 'migration', label: 'Move', desc: 'Plan', icon: Route },
-  { id: 'batch', label: 'Batch', desc: 'Queue', icon: ListChecks },
-  { id: 'transactions', label: 'Rollback', desc: 'History', icon: History },
-];
-
-interface ScanDelta {
-  added: number;
-  removed: number;
-  changed: number;
-}
+import { workspaceItems, workspaceMeta, type WorkspaceId } from './workspace';
 
 export function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
@@ -78,11 +39,10 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
-  const [focusView, setFocusView] = useState<FocusView>('dashboard');
-  const [aiOpen, setAiOpen] = useState(true);
+  const [focusView, setFocusView] = useState<WorkspaceId>('dashboard');
+  const [workMode, setWorkMode] = useState<'apps' | 'folders'>('apps');
   const [menuCollapsed, setMenuCollapsed] = useState(false);
   const [batchIds, setBatchIds] = useState<string[]>([]);
-  const [scanDelta, setScanDelta] = useState<ScanDelta | null>(null);
   const [scanReminder, setScanReminder] = useState<string | null>(null);
 
   const filteredAssets = useMemo(() => {
@@ -100,17 +60,17 @@ export function App() {
     });
   }, [scan?.assets, filter, query]);
 
-  const totalBytes = useMemo(() => (
-    (scan?.assets ?? []).reduce((sum, item) => sum + item.size_bytes, 0)
-  ), [scan?.assets]);
-
   const batchAssets = useMemo(() => {
     const ids = new Set(batchIds);
     return (scan?.assets ?? []).filter((asset) => ids.has(asset.id));
   }, [batchIds, scan?.assets]);
 
-  const currentView = viewMeta(focusView, settings.locale);
-  const focusItems = settings.locale === 'en-US' ? focusItemsEn : focusItemsZh;
+  const currentView = workspaceMeta(focusView, settings.locale);
+  const focusItems = workspaceItems(settings.locale).filter((item) => (
+    workMode === 'folders'
+      ? item.id === 'folders' || item.id === 'folder_move' || item.id === 'transactions'
+      : item.id !== 'folders' && item.id !== 'folder_move'
+  ));
 
   useEffect(() => {
     refreshTransactions();
@@ -121,6 +81,10 @@ export function App() {
       })
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    document.documentElement.lang = settings.locale;
+  }, [settings.locale]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -147,7 +111,6 @@ export function App() {
     setErr(null);
     try {
       const next = await api.scanAssets();
-      setScanDelta(scan ? buildScanDelta(scan.assets, next.assets) : null);
       setScan(next);
       setSelected(next.assets[0] ?? null);
       setBatchIds((current) => current.filter((id) => next.assets.some((asset) => asset.id === id)));
@@ -172,11 +135,10 @@ export function App() {
     if (typeof picked === 'string') updateSettings({ ...settings, targetRoot: picked });
   };
 
-  const updateSettings = (next: AppSettings) => {
+  const updateSettings = async (next: AppSettings) => {
+    await api.saveSettings(next);
     setSettings(next);
     saveSettings(next);
-    api.saveSettings(next).catch((error) => setErr(String(error)));
-    setShowSettings(false);
   };
 
   async function refreshTransactions() {
@@ -187,8 +149,20 @@ export function App() {
     }
   }
 
+  async function refreshAssetsAfterMutation() {
+    const selectedId = selected?.id;
+    try {
+      const next = await api.scanAssets();
+      setScan(next);
+      setSelected(selectedId ? next.assets.find((asset) => asset.id === selectedId) ?? null : next.assets[0] ?? null);
+      setBatchIds((current) => current.filter((id) => next.assets.some((asset) => asset.id === id)));
+    } catch (error) {
+      setErr(`操作已完成，但重新扫描失败：${String(error)}`);
+    }
+  }
+
   return (
-    <div className={clsx('app-shell', !aiOpen && 'ai-collapsed', menuCollapsed && 'menu-collapsed')}>
+    <div className={clsx('app-shell', menuCollapsed && 'menu-collapsed', workMode === 'folders' && 'mode-folders')}>
       <header className="app-header">
         <div className="brand-block">
           <Logo size={34} />
@@ -198,35 +172,36 @@ export function App() {
           </div>
         </div>
 
-        <div className="scan-summary" aria-label="扫描统计">
+        {workMode === 'apps' && <div className="scan-summary" aria-label="扫描统计">
           <span><strong>{scan?.stats.total ?? 0}</strong> 资产</span>
           <span><strong>{scan?.stats.migratable ?? 0}</strong> 可迁移</span>
           <span><strong>{scan?.stats.blocked ?? 0}</strong> 受限</span>
-        </div>
+        </div>}
 
         <div className="header-actions">
-          <button type="button" className="primary icon-text" onClick={runScan} disabled={busy}>
+          {workMode === 'apps' && <button type="button" className="primary icon-text" onClick={runScan} disabled={busy}>
             {busy ? <RefreshCw size={15} className="spin" /> : <ScanLine size={15} />}
             {busy ? (settings.locale === 'en-US' ? 'Scanning' : '扫描中') : (settings.locale === 'en-US' ? 'Scan' : '扫描资产')}
-          </button>
+          </button>}
           <button type="button" className="ghost icon-text target-button" onClick={pickTarget}>
             <Folder size={15} />
             <span>{settings.targetRoot || (settings.locale === 'en-US' ? 'Target' : '选择目标')}</span>
           </button>
         </div>
 
-        <button
-          type="button"
-          className={clsx('ghost icon-only', settings.ai && 'is-bound')}
-          title={settings.ai ? `AI: ${settings.ai.provider}` : '设置'}
+          <button
+            type="button"
+            className={clsx('ghost icon-only', settings.ai && 'is-bound')}
+            title={settings.ai ? `AI: ${settings.ai.provider}` : '设置'}
+            aria-label="打开设置"
           onClick={() => setShowSettings(true)}
         >
           {settings.ai ? <Sparkles size={16} /> : <Settings size={16} />}
         </button>
       </header>
 
-      {err && <div className="banner error">{err}</div>}
-      {!err && scanReminder && <div className="banner info">{scanReminder}</div>}
+      {err && <div className="banner error" role="status" aria-live="polite">{err}</div>}
+      {!err && scanReminder && <div className="banner info" role="status" aria-live="polite">{scanReminder}</div>}
 
       <main className="workbench">
         <aside className="task-sidebar">
@@ -236,9 +211,26 @@ export function App() {
               type="button"
               className="icon-only subtle"
               title={menuCollapsed ? '展开左侧菜单' : '收起左侧菜单'}
+              aria-label={menuCollapsed ? '展开左侧菜单' : '收起左侧菜单'}
               onClick={() => setMenuCollapsed((value) => !value)}
             >
               {menuCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+            </button>
+          </div>
+          <div className="mode-switcher" aria-label="工作模式">
+            <button
+              type="button"
+              className={clsx(workMode === 'apps' && 'active')}
+              onClick={() => { setWorkMode('apps'); setFocusView('dashboard'); }}
+            >
+              应用模式
+            </button>
+            <button
+              type="button"
+              className={clsx(workMode === 'folders' && 'active')}
+              onClick={() => { setWorkMode('folders'); setFocusView('folders'); }}
+            >
+              文件夹模式
             </button>
           </div>
           <nav className="task-switcher" aria-label="BlueTidy 功能">
@@ -262,7 +254,7 @@ export function App() {
             })}
           </nav>
 
-          <div className="asset-browser">
+          {workMode === 'apps' && <div className="asset-browser">
             <div className="pane-head">
               <span>软件资产库</span>
               <span className="muted">{filteredAssets.length} / {scan?.assets.length ?? 0}</span>
@@ -292,33 +284,36 @@ export function App() {
               }}
               onBatchClear={() => setBatchIds([])}
             />
-          </div>
+          </div>}
         </aside>
 
         <section className="stage-shell">
+          {focusView !== 'dashboard' && (
           <div className="stage-header">
             <div className="stage-crumb">
               <span>{currentView.kicker}</span>
               <ChevronRight size={13} />
-              <span>{focusView === 'dashboard' ? '系统总览' : focusView === 'batch' ? `${batchAssets.length} 个已选` : focusView === 'transactions' ? '全部事务' : selected?.name ?? '未选择资产'}</span>
+              <span>{focusView === 'batch' ? `${batchAssets.length} 个已选` : focusView === 'transactions' ? '全部事务' : selected?.name ?? '未选择资产'}</span>
             </div>
             <div className="stage-title-row">
               <div>
                 <h1>{currentView.title}</h1>
                 <p>{currentView.description}</p>
               </div>
-              <AssetQuickActions asset={focusView === 'transactions' || focusView === 'dashboard' || focusView === 'batch' ? null : selected} />
-            </div>
-            <div className="focus-facts">
-              <span><strong>{scan ? formatBytes(totalBytes) : '-'}</strong> 已识别体积</span>
-              <span><strong>{transactions.length}</strong> 事务</span>
-              <span><strong>{settings.targetRoot ? '已设置' : '未设置'}</strong> 迁移目标</span>
-              <span><strong>{batchIds.length}</strong> 批量选择</span>
-              {scanDelta && (
-                <span><strong>+{scanDelta.added}/-{scanDelta.removed}/{scanDelta.changed}</strong> 变化</span>
-              )}
+              <AssetQuickActions
+                asset={focusView === 'transactions' || focusView === 'batch' ? null : selected}
+                onOpenAssetFolder={async (asset) => {
+                  try {
+                    await api.openAssetLocation(asset.id);
+                  } catch (error) {
+                    setErr(`无法打开安装目录：${String(error)}`);
+                  }
+                }}
+                onCopyError={(error) => setErr(`无法复制安装路径：${String(error)}`)}
+              />
             </div>
           </div>
+          )}
 
           <div className={clsx('stage-content', `stage-${focusView}`)}>
             {focusView === 'dashboard' && (
@@ -339,6 +334,8 @@ export function App() {
                   setFocusView('migration');
                 }}
                 onOpenTransactions={() => setFocusView('transactions')}
+                onAnalyzeDisk={() => { setWorkMode('folders'); setFocusView('folders'); }}
+                onGovernAssets={() => { setWorkMode('apps'); setFocusView('assets'); }}
               />
             )}
             {focusView === 'assets' && (
@@ -359,15 +356,40 @@ export function App() {
                 asset={selected}
                 targetRoot={settings.targetRoot}
                 transactions={transactions}
-                onTransactionsChanged={refreshTransactions}
+                onTransactionsChanged={async () => {
+                  await refreshTransactions();
+                  await refreshAssetsAfterMutation();
+                }}
                 variant="main"
+              />
+            )}
+            {focusView === 'folders' && (
+              <FolderMigrationPanel
+                targetRoot={settings.targetRoot}
+                ai={settings.ai}
+                onTransactionsChanged={async () => {
+                  await refreshTransactions();
+                }}
+              />
+            )}
+            {focusView === 'folder_move' && (
+              <FolderMigrationPanel
+                targetRoot={settings.targetRoot}
+                ai={settings.ai}
+                variant="move"
+                onTransactionsChanged={async () => {
+                  await refreshTransactions();
+                }}
               />
             )}
             {focusView === 'batch' && (
               <BatchPanel
                 assets={batchAssets}
                 targetRoot={settings.targetRoot}
-                onTransactionsChanged={refreshTransactions}
+                onTransactionsChanged={async () => {
+                  await refreshTransactions();
+                  await refreshAssetsAfterMutation();
+                }}
               />
             )}
             {focusView === 'transactions' && (
@@ -375,48 +397,51 @@ export function App() {
                 asset={null}
                 targetRoot={settings.targetRoot}
                 transactions={transactions}
-                onTransactionsChanged={refreshTransactions}
+                onTransactionsChanged={async () => {
+                  await refreshTransactions();
+                  await refreshAssetsAfterMutation();
+                }}
                 variant="transactions"
+                transactionScope={workMode === 'folders' ? 'folders' : 'apps'}
               />
             )}
           </div>
         </section>
 
-        <aside className="assistant-dock">
-          {aiOpen ? (
-            <>
-              <div className="assistant-head">
-                <span><Bot size={15} /> TidyPilot</span>
-                <div>
-                  <span className="muted">{settings.ai ? settings.ai.provider : '本地规则'}</span>
-                  <button
-                    type="button"
-                    className="icon-only subtle"
-                    title="收起 AI 侧栏"
-                    onClick={() => setAiOpen(false)}
-                  >
-                    <PanelRightClose size={15} />
-                  </button>
-                </div>
-              </div>
-              <AdvisorPanel asset={selected} detail={detail} ai={settings.ai} variant="chat" />
-            </>
-          ) : null}
-          <button
-            type="button"
-            className={clsx('assistant-restore', !aiOpen && 'assistant-restore-full')}
-            title="展开 AI 侧栏"
-            onClick={() => setAiOpen(true)}
-          >
-            <PanelRightOpen size={16} />
-            <Bot size={16} />
-          </button>
-        </aside>
+        {workMode === 'apps' && <aside className="governance-dock" aria-label="软件治理操作">
+          <div className="governance-dock-head">
+            <div>
+              <span>治理操作</span>
+              <strong>{selected?.name ?? '未选择软件'}</strong>
+            </div>
+            <span className={`support-dot support-${selected?.migration.support ?? 'unknown'}`} />
+          </div>
+          <div className="governance-dock-actions">
+            <button type="button" className="primary" onClick={() => setFocusView('migration')} disabled={!selected}>预检并迁移</button>
+            <button type="button" className="ghost" onClick={() => setFocusView('cleanup')} disabled={!selected}>分析可清理内容</button>
+            <button type="button" className="ghost" onClick={() => setFocusView('transactions')}>查看并回滚事务</button>
+          </div>
+          <GovernancePanel
+            asset={selected}
+            targetRoot={settings.targetRoot}
+            transactions={transactions}
+            onTransactionsChanged={async () => {
+              await refreshTransactions();
+              await refreshAssetsAfterMutation();
+            }}
+            variant="rail"
+            transactionScope="apps"
+          />
+          <details className="governance-ai-drawer">
+            <summary><Bot size={14} aria-hidden="true" /> TidyPilot 风险解释</summary>
+            <AdvisorPanel asset={selected} detail={detail} ai={settings.ai} variant="chat" />
+          </details>
+        </aside>}
       </main>
 
       <footer className="statusbar">
-        <span>BlueTidy v0.1.0</span>
-          <span>{scan ? `估算 ${formatBytes(scan.assets.reduce((sum, item) => sum + item.size_bytes, 0))}` : '未扫描'}</span>
+        <span>BlueTidy v0.2.0</span>
+          <span>{workMode === 'folders' ? '文件夹治理模式' : scan ? `估算 ${formatBytes(scan.assets.reduce((sum, item) => sum + item.size_bytes, 0))}` : '未扫描'}</span>
       </footer>
 
       {showSettings && (
@@ -430,7 +455,7 @@ export function App() {
   );
 }
 
-function viewMeta(view: FocusView, locale: AppSettings['locale']) {
+function viewMeta(view: WorkspaceId, locale: AppSettings['locale']) {
   if (locale === 'en-US') {
     if (view === 'dashboard') {
       return {
@@ -451,6 +476,13 @@ function viewMeta(view: FocusView, locale: AppSettings['locale']) {
         kicker: 'MIGRATION',
         title: 'Move',
         description: 'Build a plan before moving software.',
+      };
+    }
+    if (view === 'folders') {
+      return {
+        kicker: 'FOLDER MIGRATION',
+        title: 'Folders',
+        description: 'Move selected data folders with a reversible link.',
       };
     }
     if (view === 'transactions') {
@@ -494,6 +526,13 @@ function viewMeta(view: FocusView, locale: AppSettings['locale']) {
       description: '先生成计划，再执行。',
     };
   }
+  if (view === 'folders') {
+    return {
+      kicker: 'FOLDER MIGRATION',
+      title: '文件夹迁移',
+      description: '迁移数据文件夹，并保留可回滚的原路径链接。',
+    };
+  }
   if (view === 'transactions') {
     return {
       kicker: 'ROLLBACK',
@@ -513,32 +552,6 @@ function viewMeta(view: FocusView, locale: AppSettings['locale']) {
     title: '资产',
     description: '查看来源和判断。',
   };
-}
-
-function buildScanDelta(previous: SoftwareAsset[], next: SoftwareAsset[]): ScanDelta {
-  const before = new Map(previous.map((asset) => [asset.id, asset]));
-  const after = new Map(next.map((asset) => [asset.id, asset]));
-  let added = 0;
-  let removed = 0;
-  let changed = 0;
-  for (const [id, asset] of after) {
-    const old = before.get(id);
-    if (!old) {
-      added += 1;
-      continue;
-    }
-    if (
-      old.size_bytes !== asset.size_bytes
-      || old.install_location !== asset.install_location
-      || old.migration.support !== asset.migration.support
-    ) {
-      changed += 1;
-    }
-  }
-  for (const id of before.keys()) {
-    if (!after.has(id)) removed += 1;
-  }
-  return { added, removed, changed };
 }
 
 function scanReminderText(hours: number): string | null {

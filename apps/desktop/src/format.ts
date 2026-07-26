@@ -15,7 +15,8 @@ export function formatTime(value: string | null | undefined): string {
   if (!value) return '-';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '-';
-  return new Intl.DateTimeFormat('zh-CN', {
+  const locale = typeof document === 'undefined' ? 'zh-CN' : document.documentElement.lang || 'zh-CN';
+  return new Intl.DateTimeFormat(locale, {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
@@ -60,5 +61,9 @@ export function cleanupKindLabel(value: string): string {
     cache: '缓存',
     log: '日志',
     temp: '临时',
+    document: '文档',
+    example: '示例',
+    offline_help: '离线帮助',
+    language_pack: '语言包分析',
   }[value] ?? value;
 }

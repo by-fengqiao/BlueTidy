@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "bluetidy-advisor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bluetidy-asset-model",
@@ -155,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "bluetidy-asset-model"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "serde",
@@ -163,7 +163,7 @@ dependencies = [
 
 [[package]]
 name = "bluetidy-collector"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bluetidy-asset-model",
@@ -179,7 +179,7 @@ dependencies = [
 
 [[package]]
 name = "bluetidy-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bluetidy-advisor",
  "bluetidy-asset-model",
@@ -192,16 +192,18 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "bluetidy-migrator"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bluetidy-asset-model",
  "chrono",
  "dirs",
+ "filetime",
  "serde",
  "serde_json",
  "tempfile",
@@ -213,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "bluetidy-smoke"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bluetidy-asset-model",
@@ -839,6 +841,16 @@ checksum = "38e2275cc4e4fc009b0669731a1e5ab7ebf11f469eaede2bab9309a5b4d6057f"
 dependencies = [
  "memoffset",
  "rustc_version",
+]
+
+[[package]]
+name = "filetime"
+version = "0.2.29"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c287a33c7f0a620c38e641e7f60827713987b3c0f26e8ddc9462cc69cf75759"
+dependencies = [
+ "cfg-if",
+ "libc",
 ]
 
 [[package]]

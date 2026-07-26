@@ -102,7 +102,61 @@ export interface RollbackResult {
   message: string;
 }
 
-export type CleanupKind = 'cache' | 'log' | 'temp';
+export interface FolderUsageItem {
+  name: string;
+  path: string;
+  bytes: number;
+  logical_bytes: number;
+  allocated_bytes: number;
+  file_count: number;
+  directory_count: number;
+  unreadable_count: number;
+  kind: 'folder' | 'file';
+}
+
+export interface FolderScanIssue {
+  path: string;
+  message: string;
+}
+
+export interface FolderScanProgress {
+  root: string;
+  current_path: string;
+  logical_bytes: number;
+  allocated_bytes: number;
+  file_count: number;
+  directory_count: number;
+  unreadable_count: number;
+  elapsed_ms: number;
+}
+
+export interface FolderUsageScan {
+  root: string;
+  total_bytes: number;
+  logical_bytes: number;
+  allocated_bytes: number;
+  file_count: number;
+  directory_count: number;
+  unreadable_count: number;
+  items: FolderUsageItem[];
+  cancelled: boolean;
+  complete: boolean;
+  duration_ms: number;
+  issues: FolderScanIssue[];
+}
+
+export interface FolderScanSnapshotSummary {
+  id: string;
+  root: string;
+  created_at_ms: number;
+  allocated_bytes: number;
+  file_count: number;
+  directory_count: number;
+  complete: boolean;
+}
+
+export type CleanupKind = 'cache' | 'log' | 'temp' | 'document' | 'example' | 'offline_help' | 'language_pack';
+export type CleanupAction = 'delete_contents' | 'move_to_recycle_bin' | 'analyze_only';
 
 export interface CleanupCandidate {
   id: string;
@@ -114,6 +168,9 @@ export interface CleanupCandidate {
   estimated_bytes: number;
   confidence: ConfidenceScore;
   warnings: string[];
+  action: CleanupAction;
+  default_selected: boolean;
+  requires_manual_confirmation: boolean;
 }
 
 export interface CleanupPlan {
@@ -137,6 +194,7 @@ export interface CleanupResult {
   removed_bytes: number;
   items: CleanupItemResult[];
   completed_at: string;
+  recovery_note?: string | null;
 }
 
 export interface AiSettings {

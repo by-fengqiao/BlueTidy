@@ -8,17 +8,19 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use bluetidy_asset_model::{
-    CleanupCandidate, CleanupItemResult, CleanupKind, CleanupPlan, CleanupResult, ConfidenceScore,
-    MigrationPlan, MigrationSupport, MigrationTransaction, RollbackResult, SoftwareAsset,
-    TransactionStatus,
+    CleanupAction, CleanupCandidate, CleanupItemResult, CleanupKind, CleanupPlan, CleanupResult,
+    CleanupTransaction, CleanupTransactionStatus, ConfidenceScore, MigrationPlan, MigrationSupport,
+    MigrationTransaction, RollbackResult, SoftwareAsset, TransactionStatus,
 };
 use chrono::Utc;
+use filetime::{set_file_times, FileTime};
 use uuid::Uuid;
 use walkdir::WalkDir;
 
 const DEFAULT_TRANSACTION_LOG_ROTATE_BYTES: u64 = 4 * 1024 * 1024;
 const TRANSACTION_LOG_MAX_ARCHIVES: usize = 5;
 const FILE_WRITE_LOCK_STALE_SECS: u64 = 6 * 60 * 60;
+const CLEANUP_SCAN_MAX_DEPTH: usize = 4;
 
 static FILE_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static TRANSACTION_LOG_LOCK: OnceLock<RwLock<()>> = OnceLock::new();
@@ -66,6 +68,15 @@ pub fn build_migration_plan(
 
     let estimated_bytes = dir_size(&source).unwrap_or(asset.size_bytes);
 
+    if source.is_dir() {
+        if let Ok(Some(path)) = first_reparse_point(&source) {
+            blockers.push(format!(
+                "源目录包含联接或符号链接，无法保证迁移边界：{}",
+                path.display()
+            ));
+        }
+    }
+
     if let Ok(available) = available_space(target_root) {
         if estimated_bytes > 0 && available < estimated_bytes {
             blockers.push(format!(
@@ -79,7 +90,7 @@ pub fn build_migration_plan(
     }
 
     if let Some(process) = running_process_for_asset(asset) {
-        warnings.push(format!("疑似运行中：{process}，建议先关闭。"));
+        blockers.push(format!("疑似仍在运行：{process}。请关闭后重新生成计划。"));
     }
 
     if same_volume(&source, target_root) {
@@ -122,14 +133,32 @@ pub fn execute_migration(plan: MigrationPlan) -> Result<MigrationTransaction> {
     if !source.exists() || !source.is_dir() {
         bail!("source directory is missing: {}", plan.source_path);
     }
+    if is_protected_path(&source) {
+        bail!("source path is protected: {}", plan.source_path);
+    }
     if target.exists() {
         bail!("target directory already exists: {}", plan.target_path);
     }
-
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("create target parent {}", parent.display()))?;
+    let target_root = target
+        .parent()
+        .ok_or_else(|| anyhow!("target directory has no parent: {}", plan.target_path))?;
+    if !target_root.exists() || !target_root.is_dir() {
+        bail!("target root is missing: {}", target_root.display());
     }
+    if is_same_or_child(target_root, &source) {
+        bail!(
+            "target root cannot be inside source: {}",
+            target_root.display()
+        );
+    }
+    if let Ok(available) = available_space(target_root) {
+        if plan.estimated_bytes > 0 && available < plan.estimated_bytes {
+            bail!("target volume has insufficient free space");
+        }
+    }
+
+    fs::create_dir_all(target_root)
+        .with_context(|| format!("create target parent {}", target_root.display()))?;
 
     let now = Utc::now();
     let mut tx = MigrationTransaction {
@@ -210,8 +239,25 @@ pub fn rollback_transaction(id: &str) -> Result<RollbackResult> {
 
     let source = PathBuf::from(&tx.source_path);
     let target = PathBuf::from(&tx.target_path);
+    if !target.exists() || !target.is_dir() {
+        bail!("target path missing: {}", target.display());
+    }
+    if let Some(path) = first_reparse_point(&target)? {
+        bail!(
+            "回滚目标包含新增联接或符号链接，需要人工处理：{}",
+            path.display()
+        );
+    }
     if source.exists() {
         if is_reparse_point(&source)? {
+            let resolved_source = source.canonicalize().context("resolve rollback junction")?;
+            let resolved_target = target.canonicalize().context("resolve rollback target")?;
+            if resolved_source != resolved_target {
+                bail!(
+                    "原路径联接目标与事务记录不一致，拒绝回滚：{}",
+                    source.display()
+                );
+            }
             fs::remove_dir(&source)
                 .with_context(|| format!("remove junction {}", source.display()))?;
             tx.log.push("removed junction at original path".to_string());
@@ -221,9 +267,6 @@ pub fn rollback_transaction(id: &str) -> Result<RollbackResult> {
                 source.display()
             );
         }
-    }
-    if !target.exists() {
-        bail!("target path missing: {}", target.display());
     }
     move_dir(&target, &source)?;
     tx.status = TransactionStatus::RolledBack;
@@ -276,6 +319,8 @@ pub fn build_cleanup_plan(asset: &SoftwareAsset) -> Result<CleanupPlan> {
         let path = root.join(name);
         push_cleanup_candidate(asset, &root, &mut candidates, kind, label, path)?;
     }
+    push_document_candidates(asset, &root, &mut candidates)?;
+    push_language_pack_candidates(asset, &root, &mut candidates)?;
 
     Ok(cleanup_plan(asset, candidates, blockers))
 }
@@ -300,22 +345,62 @@ pub fn execute_cleanup(asset: &SoftwareAsset, candidate_ids: &[String]) -> Resul
 
     let mut removed_bytes = 0u64;
     let mut items = Vec::new();
+    let mut moved_to_recycle_bin = 0usize;
     for candidate in selected {
         let path = PathBuf::from(&candidate.path);
-        match remove_cleanup_path(&path) {
+        let result = match candidate.action {
+            CleanupAction::DeleteContents => remove_cleanup_path(&path),
+            CleanupAction::MoveToRecycleBin => move_to_recycle_bin(&path),
+            CleanupAction::AnalyzeOnly => bail!("{} 仅供分析，暂不支持删除", candidate.label),
+        };
+        match result {
             Ok(()) => {
                 removed_bytes = removed_bytes.saturating_add(candidate.estimated_bytes);
+                let recycled = candidate.action == CleanupAction::MoveToRecycleBin;
+                if recycled {
+                    moved_to_recycle_bin += 1;
+                    let transaction = CleanupTransaction {
+                        id: Uuid::new_v4().to_string(),
+                        asset_id: asset.id.clone(),
+                        asset_name: asset.name.clone(),
+                        candidate: candidate.clone(),
+                        status: CleanupTransactionStatus::Committed,
+                        recovery_hint: "已移入 Windows 回收站；可在回收站中恢复。".to_string(),
+                        created_at: Utc::now(),
+                        log: vec![format!("recycled: {}", candidate.path)],
+                    };
+                    append_cleanup_transaction_best_effort(&transaction);
+                }
                 items.push(CleanupItemResult {
                     candidate,
                     removed: true,
-                    message: "已清理。".to_string(),
+                    message: if recycled {
+                        "已移入 Windows 回收站。".to_string()
+                    } else {
+                        "已清理。".to_string()
+                    },
                 });
             }
-            Err(err) => items.push(CleanupItemResult {
-                candidate,
-                removed: false,
-                message: err.to_string(),
-            }),
+            Err(err) => {
+                if candidate.action == CleanupAction::MoveToRecycleBin {
+                    let transaction = CleanupTransaction {
+                        id: Uuid::new_v4().to_string(),
+                        asset_id: asset.id.clone(),
+                        asset_name: asset.name.clone(),
+                        candidate: candidate.clone(),
+                        status: CleanupTransactionStatus::Failed,
+                        recovery_hint: "文件未完成移入回收站，原路径应保持不变。".to_string(),
+                        created_at: Utc::now(),
+                        log: vec![format!("failed: {err}")],
+                    };
+                    append_cleanup_transaction_best_effort(&transaction);
+                }
+                items.push(CleanupItemResult {
+                    candidate,
+                    removed: false,
+                    message: err.to_string(),
+                });
+            }
         }
     }
 
@@ -325,6 +410,8 @@ pub fn execute_cleanup(asset: &SoftwareAsset, candidate_ids: &[String]) -> Resul
         removed_bytes,
         items,
         completed_at: Utc::now(),
+        recovery_note: (moved_to_recycle_bin > 0)
+            .then(|| "附属文档已移入 Windows 回收站，可在回收站中恢复。".to_string()),
     })
 }
 
@@ -338,7 +425,7 @@ fn read_transactions_from_path(path: &Path) -> Result<Vec<MigrationTransaction>>
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let file = fs::File::open(&path).with_context(|| format!("open {}", path.display()))?;
+    let file = fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
     let reader = BufReader::new(file);
     let mut latest = BTreeMap::<String, MigrationTransaction>::new();
     for line in reader.lines().map_while(Result::ok) {
@@ -350,7 +437,7 @@ fn read_transactions_from_path(path: &Path) -> Result<Vec<MigrationTransaction>>
         }
     }
     let mut items: Vec<_> = latest.into_values().collect();
-    items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    items.sort_by_key(|item| std::cmp::Reverse(item.updated_at));
     Ok(items)
 }
 
@@ -368,6 +455,30 @@ fn append_transaction(tx: &MigrationTransaction) -> Result<()> {
         .with_context(|| format!("open {}", path.display()))?;
     writeln!(file, "{}", serde_json::to_string(tx)?)?;
     Ok(())
+}
+
+fn append_cleanup_transaction(tx: &CleanupTransaction) -> Result<()> {
+    let _log = acquire_transaction_log_write_lock()?;
+    let path = cleanup_transaction_log_path()?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .with_context(|| format!("open {}", path.display()))?;
+    writeln!(file, "{}", serde_json::to_string(tx)?)?;
+    Ok(())
+}
+
+fn append_cleanup_transaction_best_effort(tx: &CleanupTransaction) {
+    if let Err(error) = append_cleanup_transaction(tx) {
+        eprintln!(
+            "cleanup transaction record failed after filesystem operation (candidate: {}): {error}",
+            tx.candidate.path
+        );
+    }
 }
 
 fn rotate_transaction_log_if_needed(path: &Path) -> Result<()> {
@@ -437,6 +548,10 @@ fn transaction_log_rotate_bytes() -> u64 {
 
 fn transaction_log_path() -> Result<PathBuf> {
     Ok(data_dir()?.join("transactions.jsonl"))
+}
+
+fn cleanup_transaction_log_path() -> Result<PathBuf> {
+    Ok(data_dir()?.join("cleanup-transactions.jsonl"))
 }
 
 fn file_write_lock_path() -> Result<PathBuf> {
@@ -534,6 +649,17 @@ fn move_dir(source: &Path, target: &Path) -> Result<()> {
         Err(rename_err) => {
             copy_dir_all(source, target)
                 .with_context(|| format!("copy fallback after rename failed: {rename_err}"))?;
+            let source_fingerprint = tree_fingerprint(source)?;
+            let target_fingerprint = tree_fingerprint(target)?;
+            if source_fingerprint != target_fingerprint {
+                bail!(
+                    "复制校验失败，保留源目录不删除：源 {} 个文件/{} 字节，目标 {} 个文件/{} 字节",
+                    source_fingerprint.files,
+                    source_fingerprint.bytes,
+                    target_fingerprint.files,
+                    target_fingerprint.bytes
+                );
+            }
             fs::remove_dir_all(source)
                 .with_context(|| format!("remove original after copy {}", source.display()))?;
             Ok(())
@@ -545,19 +671,66 @@ fn copy_dir_all(source: &Path, target: &Path) -> Result<()> {
     fs::create_dir_all(target)?;
     for entry in WalkDir::new(source) {
         let entry = entry?;
+        if entry.path() != source && is_reparse_point(entry.path())? {
+            bail!("源目录包含联接或符号链接：{}", entry.path().display());
+        }
         let relative = entry.path().strip_prefix(source)?;
         let dest = target.join(relative);
         if entry.file_type().is_dir() {
             fs::create_dir_all(&dest)?;
+            fs::set_permissions(&dest, entry.metadata()?.permissions())?;
         } else if entry.file_type().is_file() {
             if let Some(parent) = dest.parent() {
                 fs::create_dir_all(parent)?;
             }
             fs::copy(entry.path(), &dest)
                 .with_context(|| format!("copy {}", entry.path().display()))?;
+            let metadata = entry.metadata()?;
+            let accessed = FileTime::from_last_access_time(&metadata);
+            let modified = FileTime::from_last_modification_time(&metadata);
+            set_file_times(&dest, accessed, modified)
+                .with_context(|| format!("preserve timestamps {}", entry.path().display()))?;
         }
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TreeFingerprint {
+    files: u64,
+    directories: u64,
+    bytes: u64,
+}
+
+fn tree_fingerprint(root: &Path) -> Result<TreeFingerprint> {
+    let mut fingerprint = TreeFingerprint {
+        files: 0,
+        directories: 0,
+        bytes: 0,
+    };
+    for entry in WalkDir::new(root) {
+        let entry = entry?;
+        if entry.path() != root && is_reparse_point(entry.path())? {
+            bail!("校验时发现联接或符号链接：{}", entry.path().display());
+        }
+        if entry.file_type().is_file() {
+            fingerprint.files = fingerprint.files.saturating_add(1);
+            fingerprint.bytes = fingerprint.bytes.saturating_add(entry.metadata()?.len());
+        } else if entry.file_type().is_dir() {
+            fingerprint.directories = fingerprint.directories.saturating_add(1);
+        }
+    }
+    Ok(fingerprint)
+}
+
+fn first_reparse_point(root: &Path) -> Result<Option<PathBuf>> {
+    for entry in WalkDir::new(root).follow_links(false) {
+        let entry = entry?;
+        if entry.path() != root && is_reparse_point(entry.path())? {
+            return Ok(Some(entry.path().to_path_buf()));
+        }
+    }
+    Ok(None)
 }
 
 fn create_junction(link: &Path, target: &Path) -> Result<()> {
@@ -587,6 +760,7 @@ fn cleanup_plan(
 ) -> CleanupPlan {
     let total_bytes = candidates
         .iter()
+        .filter(|item| item.action != CleanupAction::AnalyzeOnly)
         .fold(0u64, |sum, item| sum.saturating_add(item.estimated_bytes));
     CleanupPlan {
         asset_id: asset.id.clone(),
@@ -639,8 +813,316 @@ fn push_cleanup_candidate(
             reasons: vec!["命中缓存/日志/临时目录规则。".to_string()],
         },
         warnings: vec!["仅删除目录内容，不卸载软件。".to_string()],
+        action: CleanupAction::DeleteContents,
+        default_selected: true,
+        requires_manual_confirmation: false,
     });
     Ok(())
+}
+
+fn push_document_candidates(
+    asset: &SoftwareAsset,
+    root: &Path,
+    candidates: &mut Vec<CleanupCandidate>,
+) -> Result<()> {
+    for entry in WalkDir::new(root)
+        .min_depth(1)
+        .max_depth(CLEANUP_SCAN_MAX_DEPTH)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        if !entry.file_type().is_file() || entry.file_type().is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+        let Some((kind, label, confidence, reason)) = document_candidate_details(relative) else {
+            continue;
+        };
+        push_file_cleanup_candidate(
+            asset,
+            root,
+            candidates,
+            FileCleanupCandidateSpec {
+                kind,
+                label: label.to_string(),
+                path,
+                confidence,
+                reason,
+                action: CleanupAction::MoveToRecycleBin,
+                default_selected: false,
+                requires_manual_confirmation: true,
+                warning: "附属内容默认不选中；处理后可在 Windows 回收站中恢复。",
+            },
+        )?;
+    }
+    Ok(())
+}
+
+fn push_language_pack_candidates(
+    asset: &SoftwareAsset,
+    root: &Path,
+    candidates: &mut Vec<CleanupCandidate>,
+) -> Result<()> {
+    for entry in WalkDir::new(root)
+        .min_depth(2)
+        .max_depth(3)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        if !entry.file_type().is_file() || entry.file_type().is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+        let Some(locale) = language_pack_locale(relative) else {
+            continue;
+        };
+        push_file_cleanup_candidate(
+            asset,
+            root,
+            candidates,
+            FileCleanupCandidateSpec {
+                kind: CleanupKind::LanguagePack,
+                label: format!("语言包占用：{locale}"),
+                path,
+                confidence: 30,
+                reason: format!("位于语言目录且文件名可识别为语言代码 {locale}。"),
+                action: CleanupAction::AnalyzeOnly,
+                default_selected: false,
+                requires_manual_confirmation: true,
+                warning: "无法确认应用当前语言和回退语言，仅供空间分析，暂不提供删除。",
+            },
+        )?;
+    }
+    Ok(())
+}
+
+struct FileCleanupCandidateSpec<'a> {
+    kind: CleanupKind,
+    label: String,
+    path: &'a Path,
+    confidence: u8,
+    reason: String,
+    action: CleanupAction,
+    default_selected: bool,
+    requires_manual_confirmation: bool,
+    warning: &'a str,
+}
+
+fn push_file_cleanup_candidate(
+    asset: &SoftwareAsset,
+    root: &Path,
+    candidates: &mut Vec<CleanupCandidate>,
+    spec: FileCleanupCandidateSpec<'_>,
+) -> Result<()> {
+    let FileCleanupCandidateSpec {
+        kind,
+        label,
+        path,
+        confidence,
+        reason,
+        action,
+        default_selected,
+        requires_manual_confirmation,
+        warning,
+    } = spec;
+    if !path.exists()
+        || !path.is_file()
+        || is_reparse_point(path).unwrap_or(false)
+        || !is_same_or_child(path, root)
+    {
+        return Ok(());
+    }
+    let estimated_bytes = path.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+    if estimated_bytes == 0 {
+        return Ok(());
+    }
+    let normalized = path.display().to_string().to_lowercase();
+    if candidates
+        .iter()
+        .any(|item| item.path.to_lowercase() == normalized)
+    {
+        return Ok(());
+    }
+    candidates.push(CleanupCandidate {
+        id: cleanup_candidate_id(asset, path),
+        asset_id: asset.id.clone(),
+        asset_name: asset.name.clone(),
+        kind,
+        label,
+        path: path.display().to_string(),
+        estimated_bytes,
+        confidence: ConfidenceScore {
+            value: confidence,
+            reasons: vec![reason],
+        },
+        warnings: vec![warning.to_string()],
+        action,
+        default_selected,
+        requires_manual_confirmation,
+    });
+    Ok(())
+}
+
+fn document_candidate_details(relative: &Path) -> Option<(CleanupKind, &'static str, u8, String)> {
+    let components: Vec<_> = relative
+        .components()
+        .filter_map(|component| component.as_os_str().to_str())
+        .map(|component| component.to_ascii_lowercase())
+        .collect();
+    let file_name = components.last()?;
+    let extension = Path::new(file_name)
+        .extension()
+        .and_then(|value| value.to_str())?
+        .to_ascii_lowercase();
+    if !matches!(
+        extension.as_str(),
+        "pdf" | "chm" | "md" | "txt" | "html" | "htm"
+    ) {
+        return None;
+    }
+    if components.iter().any(|component| {
+        matches!(
+            component.as_str(),
+            "resources"
+                | "assets"
+                | "locale"
+                | "locales"
+                | "lang"
+                | "translations"
+                | "bin"
+                | "lib"
+                | "plugins"
+                | "node_modules"
+        )
+    }) || is_compliance_file_name(file_name)
+    {
+        return None;
+    }
+
+    let in_docs = components.iter().any(|component| {
+        matches!(
+            component.as_str(),
+            "doc" | "docs" | "manual" | "documentation" | "tutorial" | "tutorials"
+        )
+    });
+    let in_examples = components.iter().any(|component| {
+        matches!(
+            component.as_str(),
+            "example" | "examples" | "sample" | "samples" | "demo" | "demos"
+        )
+    });
+    let descriptive_name = [
+        "readme",
+        "guide",
+        "manual",
+        "help",
+        "tutorial",
+        "document",
+        "introduction",
+        "about",
+    ]
+    .iter()
+    .any(|needle| file_name.contains(needle));
+
+    if in_examples {
+        return Some((
+            CleanupKind::Example,
+            "示例附属文档（需确认）",
+            72,
+            "位于 examples/samples/demo 目录，且为文档格式。".to_string(),
+        ));
+    }
+    if in_docs {
+        let kind = if matches!(extension.as_str(), "chm" | "html" | "htm") {
+            CleanupKind::OfflineHelp
+        } else {
+            CleanupKind::Document
+        };
+        return Some((
+            kind,
+            "安装文档（需确认）",
+            76,
+            "位于 docs/manual 等文档目录，且为文档格式。".to_string(),
+        ));
+    }
+    if components.len() == 1 && descriptive_name {
+        return Some((
+            CleanupKind::Document,
+            "根目录说明文档（需确认）",
+            52,
+            "位于安装根目录，但文件名包含明确的说明/指南信号。".to_string(),
+        ));
+    }
+    None
+}
+
+fn language_pack_locale(relative: &Path) -> Option<String> {
+    let components: Vec<_> = relative
+        .components()
+        .filter_map(|component| component.as_os_str().to_str())
+        .map(|component| component.to_ascii_lowercase())
+        .collect();
+    let file_name = components.last()?;
+    if !components[..components.len().saturating_sub(1)]
+        .iter()
+        .any(|component| {
+            matches!(
+                component.as_str(),
+                "locale" | "locales" | "lang" | "languages" | "translation" | "translations"
+            )
+        })
+    {
+        return None;
+    }
+    let extension = Path::new(file_name)
+        .extension()
+        .and_then(|value| value.to_str())?
+        .to_ascii_lowercase();
+    if !matches!(extension.as_str(), "pak" | "qm" | "mo") {
+        return None;
+    }
+    let stem = Path::new(file_name).file_stem()?.to_str()?;
+    let locale = stem.replace('_', "-");
+    let mut parts = locale.split('-');
+    let language = parts.next()?;
+    if !(2..=3).contains(&language.len())
+        || !language.chars().all(|value| value.is_ascii_alphabetic())
+    {
+        return None;
+    }
+    if let Some(region) = parts.next() {
+        if !(2..=4).contains(&region.len())
+            || !region.chars().all(|value| value.is_ascii_alphanumeric())
+        {
+            return None;
+        }
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(locale)
+}
+
+fn is_compliance_file_name(file_name: &str) -> bool {
+    [
+        "license",
+        "licence",
+        "notice",
+        "eula",
+        "privacy",
+        "third-party",
+        "third_party",
+    ]
+    .iter()
+    .any(|needle| file_name.contains(needle))
 }
 
 fn cleanup_candidate_id(asset: &SoftwareAsset, path: &Path) -> String {
@@ -671,6 +1153,46 @@ fn remove_cleanup_path(path: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn move_to_recycle_bin(path: &Path) -> Result<()> {
+    if !path.exists() || !path.is_file() {
+        bail!("附属文件不存在或不是文件：{}", path.display());
+    }
+    if is_reparse_point(path).unwrap_or(false) {
+        bail!("联接/符号链接已跳过：{}", path.display());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::{
+            SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE,
+            SHFILEOPSTRUCTW,
+        };
+
+        let mut from: Vec<u16> = path.as_os_str().encode_wide().collect();
+        from.extend([0, 0]);
+        let mut operation = SHFILEOPSTRUCTW {
+            hwnd: std::ptr::null_mut(),
+            wFunc: FO_DELETE,
+            pFrom: from.as_ptr(),
+            pTo: std::ptr::null(),
+            fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT) as u16,
+            fAnyOperationsAborted: 0,
+            hNameMappings: std::ptr::null_mut(),
+            lpszProgressTitle: std::ptr::null(),
+        };
+        let result = unsafe { SHFileOperationW(&mut operation) };
+        if result != 0 || operation.fAnyOperationsAborted != 0 {
+            bail!("移入 Windows 回收站失败（错误码 {result}）");
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        bail!("附属文档仅支持在 Windows 中移入回收站")
+    }
 }
 
 fn configure_no_window(command: &mut Command) {
@@ -934,7 +1456,7 @@ fn running_process_names() -> Result<Vec<String>> {
 mod tests {
     use super::*;
     use bluetidy_asset_model::{
-        CleanupKind, ConfidenceScore, InstallKind, MigrationCapability, RiskLevel,
+        CleanupAction, CleanupKind, ConfidenceScore, InstallKind, MigrationCapability, RiskLevel,
     };
 
     static TEST_ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -1074,6 +1596,28 @@ mod tests {
     }
 
     #[test]
+    fn rollback_keeps_original_junction_when_target_is_missing() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let source = temp.path().join("source-app");
+        let target_root = temp.path().join("moved");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&target_root).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        fs::write(source.join("app.exe"), b"demo").unwrap();
+
+        with_test_env(&data, None, || {
+            let plan = build_migration_plan(&test_asset(&source), &target_root).unwrap();
+            let tx = execute_migration(plan).unwrap();
+            fs::remove_dir_all(&tx.target_path).unwrap();
+
+            assert!(rollback_transaction(&tx.id).is_err());
+            assert!(fs::symlink_metadata(&source).is_ok());
+            assert!(is_reparse_point(&source).unwrap());
+        });
+    }
+
+    #[test]
     fn transaction_log_rotates_and_compacts_latest_state() {
         let temp = tempfile::tempdir().unwrap();
         let data = temp.path().join("data");
@@ -1126,6 +1670,7 @@ mod tests {
     #[test]
     fn cleanup_plan_finds_and_cleans_known_dirs() {
         let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
         let source = temp.path().join("source-app");
         let cache = source.join("Cache");
         let logs = source.join("Logs");
@@ -1147,12 +1692,15 @@ mod tests {
             .unwrap()
             .id
             .clone();
-        let result = execute_cleanup(&asset, &[cache_id]).unwrap();
-        assert_eq!(result.removed_bytes, 16);
-        assert!(source.join("app.exe").exists());
-        assert!(cache.exists());
-        assert!(!cache.join("blob.bin").exists());
-        assert!(logs.join("app.log").exists());
+        fs::create_dir_all(&data).unwrap();
+        with_test_env(&data, None, || {
+            let result = execute_cleanup(&asset, &[cache_id]).unwrap();
+            assert_eq!(result.removed_bytes, 16);
+            assert!(source.join("app.exe").exists());
+            assert!(cache.exists());
+            assert!(!cache.join("blob.bin").exists());
+            assert!(logs.join("app.log").exists());
+        });
     }
 
     #[test]
@@ -1167,5 +1715,46 @@ mod tests {
             .blockers
             .iter()
             .any(|item| item.contains("缺少安装目录")));
+    }
+
+    #[test]
+    fn document_candidates_require_explicit_confirmation_and_exclude_compliance_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source-app");
+        fs::create_dir_all(source.join("docs")).unwrap();
+        fs::create_dir_all(source.join("resources")).unwrap();
+        fs::write(source.join("docs").join("UserGuide.pdf"), vec![1u8; 16]).unwrap();
+        fs::write(source.join("LICENSE.pdf"), vec![2u8; 16]).unwrap();
+        fs::write(source.join("resources").join("help.html"), vec![3u8; 16]).unwrap();
+
+        let plan = build_cleanup_plan(&test_asset(&source)).unwrap();
+        let documents: Vec<_> = plan
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.kind == CleanupKind::Document)
+            .collect();
+        assert_eq!(documents.len(), 1);
+        assert!(documents[0].path.ends_with("UserGuide.pdf"));
+        assert_eq!(documents[0].action, CleanupAction::MoveToRecycleBin);
+        assert!(!documents[0].default_selected);
+        assert!(documents[0].requires_manual_confirmation);
+    }
+
+    #[test]
+    fn language_packs_are_analysis_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source-app");
+        fs::create_dir_all(source.join("locales")).unwrap();
+        fs::write(source.join("locales").join("ja-JP.pak"), vec![1u8; 16]).unwrap();
+
+        let plan = build_cleanup_plan(&test_asset(&source)).unwrap();
+        let language = plan
+            .candidates
+            .iter()
+            .find(|candidate| candidate.kind == CleanupKind::LanguagePack)
+            .unwrap();
+        assert_eq!(language.action, CleanupAction::AnalyzeOnly);
+        assert!(!language.default_selected);
+        assert_eq!(plan.total_bytes, 0);
     }
 }

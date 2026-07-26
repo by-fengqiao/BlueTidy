@@ -1,0 +1,27 @@
+name: 功能建议
+description: 说明要解决的用户任务，而不只是描述一个按钮。
+title: "[Feature] "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 现在遇到什么问题
+      description: 请描述使用场景和当前做法。
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 希望 BlueTidy 怎么处理
+    validations:
+      required: true
+  - type: textarea
+    id: safety
+    attributes:
+      label: 数据边界与失败恢复
+      description: 如果建议涉及移动、删除、联接或权限，请说明失败后应该保留什么。
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 其他可行办法

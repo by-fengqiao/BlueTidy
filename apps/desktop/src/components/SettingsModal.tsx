@@ -1,10 +1,10 @@
 import { X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AppSettings } from '../settings';
 
 interface Props {
   settings: AppSettings;
-  onSave: (settings: AppSettings) => void;
+  onSave: (settings: AppSettings) => Promise<void>;
   onClose: () => void;
 }
 
@@ -16,70 +16,112 @@ export function SettingsModal({ settings, onSave, onClose }: Props) {
   const [apiKey, setApiKey] = useState(settings.ai?.api_key ?? '');
   const [reminderHours, setReminderHours] = useState(String(settings.reminderHours));
   const [locale, setLocale] = useState(settings.locale);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const modalRef = useRef<HTMLDivElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
 
-  const save = () => {
-    onSave({
-      targetRoot,
-      reminderHours: Number(reminderHours) > 0 ? Number(reminderHours) : 72,
-      locale,
-      ai: apiKey.trim()
-        ? {
-            provider,
-            endpoint,
-            model,
-            api_key: apiKey,
-          }
-        : null,
-    });
+  useEffect(() => {
+    closeButtonRef.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') requestClose();
+      if (event.key !== 'Tab' || !modalRef.current) return;
+      const focusable = Array.from(modalRef.current.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), select:not([disabled])',
+      ));
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (!first || !last) return;
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [dirty, onClose, saving]);
+
+  const requestClose = () => {
+    if (dirty && !saving && !window.confirm('设置尚未保存，确定关闭吗？')) return;
+    onClose();
+  };
+
+  const save = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      await onSave({
+        targetRoot,
+        reminderHours: Number(reminderHours) > 0 ? Number(reminderHours) : 72,
+        locale,
+        ai: apiKey.trim()
+          ? {
+              provider,
+              endpoint,
+              model,
+              api_key: apiKey,
+            }
+          : null,
+      });
+      onClose();
+    } catch (saveError) {
+      setError(`保存失败：${String(saveError)}`);
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
     <div className="modal-bg" role="presentation">
-      <div className="modal" role="dialog" aria-modal="true" aria-label="BlueTidy 设置">
+      <div className="modal" ref={modalRef} role="dialog" aria-modal="true" aria-labelledby="settings-title">
         <div className="modal-head">
-          <strong>BlueTidy 设置</strong>
-          <button type="button" className="icon-action" onClick={onClose} title="关闭">
+          <strong id="settings-title">BlueTidy 设置</strong>
+          <button ref={closeButtonRef} type="button" className="icon-action" onClick={requestClose} aria-label="关闭设置" title="关闭">
             <X size={16} />
           </button>
         </div>
         <label className="field">
           <span>默认迁移目标</span>
-          <input value={targetRoot} onChange={(event) => setTargetRoot(event.target.value)} placeholder="D:\\BlueTidy-Moved" />
+          <input name="targetRoot" autoComplete="off" value={targetRoot} onChange={(event) => { setTargetRoot(event.target.value); setDirty(true); }} placeholder="D:\\BlueTidy-Moved…" />
         </label>
         <div className="field-grid">
           <label className="field">
             <span>扫描提醒间隔（小时）</span>
-            <input value={reminderHours} type="number" min="1" onChange={(event) => setReminderHours(event.target.value)} />
+            <input name="reminderHours" autoComplete="off" value={reminderHours} type="number" min="1" inputMode="numeric" onChange={(event) => { setReminderHours(event.target.value); setDirty(true); }} />
           </label>
           <label className="field">
             <span>语言</span>
-            <select value={locale} onChange={(event) => setLocale(event.target.value as 'zh-CN' | 'en-US')}>
+            <select name="locale" value={locale} onChange={(event) => { setLocale(event.target.value as 'zh-CN' | 'en-US'); setDirty(true); }}>
               <option value="zh-CN">简体中文</option>
-              <option value="en-US">English</option>
             </select>
           </label>
         </div>
         <div className="field-grid">
           <label className="field">
             <span>TidyPilot Provider</span>
-            <input value={provider} onChange={(event) => setProvider(event.target.value)} />
+            <input name="provider" autoComplete="off" spellCheck={false} value={provider} onChange={(event) => { setProvider(event.target.value); setDirty(true); }} />
           </label>
           <label className="field">
             <span>Model</span>
-            <input value={model} onChange={(event) => setModel(event.target.value)} />
+            <input name="model" autoComplete="off" spellCheck={false} value={model} onChange={(event) => { setModel(event.target.value); setDirty(true); }} />
           </label>
         </div>
         <label className="field">
           <span>Endpoint</span>
-          <input value={endpoint} onChange={(event) => setEndpoint(event.target.value)} />
+          <input name="endpoint" autoComplete="url" spellCheck={false} type="url" value={endpoint} onChange={(event) => { setEndpoint(event.target.value); setDirty(true); }} />
         </label>
         <label className="field">
           <span>API Key</span>
-          <input value={apiKey} type="password" onChange={(event) => setApiKey(event.target.value)} />
+          <input name="apiKey" autoComplete="off" spellCheck={false} value={apiKey} type="password" onChange={(event) => { setApiKey(event.target.value); setDirty(true); }} />
         </label>
+        {error && <div className="error-line" role="alert">{error}</div>}
         <div className="modal-actions">
-          <button type="button" className="ghost" onClick={onClose}>取消</button>
-          <button type="button" className="primary" onClick={save}>保存</button>
+          <button type="button" className="ghost" onClick={requestClose} disabled={saving}>取消</button>
+          <button type="button" className="primary" onClick={save} disabled={saving}>{saving ? '保存中…' : '保存'}</button>
         </div>
       </div>
     </div>

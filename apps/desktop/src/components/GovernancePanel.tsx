@@ -20,28 +20,36 @@ interface Props {
   asset: SoftwareAsset | null;
   targetRoot: string;
   transactions: MigrationTransaction[];
-  onTransactionsChanged: () => void;
+  onTransactionsChanged: () => Promise<void>;
   variant?: 'rail' | 'main' | 'transactions';
+  transactionScope?: 'all' | 'apps' | 'folders';
 }
 
-export function GovernancePanel({ asset, targetRoot, transactions, onTransactionsChanged, variant = 'rail' }: Props) {
+export function GovernancePanel({ asset, targetRoot, transactions, onTransactionsChanged, variant = 'rail', transactionScope = 'all' }: Props) {
   const [plan, setPlan] = useState<MigrationPlan | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   const selectedTransactions = useMemo(
     () => {
-      const items = transactions.filter((item) => variant === 'transactions' || !asset || item.asset_id === asset.id);
+      const scoped = transactions.filter((item) => (
+        transactionScope === 'all'
+        || (transactionScope === 'folders' ? item.asset_id.startsWith('folder-') : !item.asset_id.startsWith('folder-'))
+      ));
+      const items = scoped.filter((item) => variant === 'transactions' || !asset || item.asset_id === asset.id);
       return items.slice(0, variant === 'transactions' ? 30 : 6);
     },
-    [asset, transactions, variant],
+    [asset, transactionScope, transactions, variant],
   );
 
   const cDrive = Boolean(asset?.on_system_drive);
   const targetDrive = driveLabel(targetRoot);
   const sourceDrive = driveLabel(asset?.install_location ?? '');
   const txStats = useMemo(() => {
-    return transactions.reduce(
+    return transactions.filter((tx) => (
+      transactionScope === 'all'
+      || (transactionScope === 'folders' ? tx.asset_id.startsWith('folder-') : !tx.asset_id.startsWith('folder-'))
+    )).reduce(
       (acc, tx) => {
         acc.total += 1;
         acc[tx.status] += 1;
@@ -49,7 +57,7 @@ export function GovernancePanel({ asset, targetRoot, transactions, onTransaction
       },
       { total: 0, pending: 0, committed: 0, rolled_back: 0, failed: 0 },
     );
-  }, [transactions]);
+  }, [transactionScope, transactions]);
 
   const buildPlan = async () => {
     if (!asset) return;
@@ -73,7 +81,7 @@ export function GovernancePanel({ asset, targetRoot, transactions, onTransaction
     try {
       await api.executeMigration(plan);
       setPlan(null);
-      onTransactionsChanged();
+      await onTransactionsChanged();
     } catch (error) {
       setErr(String(error));
     } finally {
@@ -88,7 +96,7 @@ export function GovernancePanel({ asset, targetRoot, transactions, onTransaction
     setErr(null);
     try {
       await api.rollbackTransaction(tx.id);
-      onTransactionsChanged();
+      await onTransactionsChanged();
     } catch (error) {
       setErr(String(error));
     } finally {
@@ -196,6 +204,7 @@ export function GovernancePanel({ asset, targetRoot, transactions, onTransaction
                 type="button"
                 className="icon-action"
                 title="回滚事务"
+                aria-label={`回滚 ${tx.asset_name}`}
                 disabled={tx.status !== 'committed' || busy === tx.id}
                 onClick={() => rollback(tx)}
               >
@@ -206,7 +215,7 @@ export function GovernancePanel({ asset, targetRoot, transactions, onTransaction
         </div>
       </div>
 
-      {err && <div className="rail-error">{err}</div>}
+      {err && <div className="rail-error" role="status" aria-live="polite">{err}</div>}
     </div>
   );
 }

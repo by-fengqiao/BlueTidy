@@ -37,6 +37,6 @@ export function normalizeSettings(settings: Partial<AppSettings>): AppSettings {
     targetRoot: settings.targetRoot ?? '',
     ai: settings.ai ?? null,
     reminderHours: Number.isFinite(reminderHours) && reminderHours > 0 ? reminderHours : DEFAULT_SETTINGS.reminderHours,
-    locale: settings.locale === 'en-US' ? 'en-US' : 'zh-CN',
+    locale: 'zh-CN',
   };
 }

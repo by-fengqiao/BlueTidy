@@ -672,10 +672,9 @@ fn collect_winget_assets(out: &mut BTreeMap<String, SoftwareAsset>) {
         if packages
             .iter()
             .any(|package| names_match(&lower, &package.name.to_lowercase()))
+            && !asset.sources.contains(&AssetSource::Winget)
         {
-            if !asset.sources.contains(&AssetSource::Winget) {
-                asset.sources.push(AssetSource::Winget);
-            }
+            asset.sources.push(AssetSource::Winget);
         }
     }
 

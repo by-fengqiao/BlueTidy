@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 使用讨论
+    url: https://github.com/by-fengqiao/BlueTidy/discussions
+    about: 提问、分享使用经验或讨论尚未成形的想法。
+  - name: 私密安全报告
+    url: https://github.com/by-fengqiao/BlueTidy/security/advisories/new
+    about: 报告路径越界、错误删除、凭据泄露或其他安全问题。

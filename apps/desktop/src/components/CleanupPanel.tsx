@@ -38,6 +38,11 @@ export function CleanupPanel({ asset }: Props) {
       .reduce((sum, item) => sum + item.estimated_bytes, 0);
   }, [plan, selectedIds]);
 
+  const analysisOnlyCount = useMemo(
+    () => (plan?.candidates ?? []).filter((item) => item.action === 'analyze_only').length,
+    [plan],
+  );
+
   const cleanupState = useMemo(() => {
     if (result) return { label: '已完成', value: formatBytes(result.removed_bytes) };
     if (plan) return { label: '可释放', value: formatBytes(plan.total_bytes) };
@@ -52,7 +57,7 @@ export function CleanupPanel({ asset }: Props) {
     try {
       const next = await api.buildCleanupPlan(asset.id);
       setPlan(next);
-      setSelectedIds(next.candidates.map((item) => item.id));
+      setSelectedIds(next.candidates.filter((item) => item.default_selected).map((item) => item.id));
     } catch (error) {
       setErr(String(error));
     } finally {
@@ -67,7 +72,9 @@ export function CleanupPanel({ asset }: Props) {
   };
 
   const selectAll = () => {
-    setSelectedIds((plan?.candidates ?? []).map((item) => item.id));
+    setSelectedIds((plan?.candidates ?? [])
+      .filter((item) => item.action !== 'analyze_only')
+      .map((item) => item.id));
   };
 
   const clearSelection = () => {
@@ -76,7 +83,13 @@ export function CleanupPanel({ asset }: Props) {
 
   const execute = async () => {
     if (!asset || !plan || selectedIds.length === 0 || plan.blockers.length > 0) return;
-    const ok = window.confirm(`清理 ${asset.name}：${formatBytes(selectedBytes)}？`);
+    const recycleCount = plan.candidates
+      .filter((item) => selectedIds.includes(item.id) && item.action === 'move_to_recycle_bin')
+      .length;
+    const recycleHint = recycleCount > 0
+      ? `\n\n其中 ${recycleCount} 项附属文档将移入 Windows 回收站，可手动恢复。`
+      : '';
+    const ok = window.confirm(`清理 ${asset.name}：${formatBytes(selectedBytes)}？${recycleHint}`);
     if (!ok) return;
     setBusy('execute');
     setErr(null);
@@ -107,8 +120,8 @@ export function CleanupPanel({ asset }: Props) {
       <div className="cleanup-board">
         <div className="cleanup-copy">
           <div className="eyebrow">CLEANUP PLAN</div>
-          <h2>清理可识别垃圾</h2>
-          <p>只处理软件目录内的缓存、日志和临时目录。</p>
+          <h2>清理可识别内容</h2>
+          <p>缓存、日志与临时目录可默认处理；文档需逐项确认，语言包仅分析。</p>
         </div>
         <div className="cleanup-total cleanup-total-large">
           <span>{cleanupState.label}</span>
@@ -133,7 +146,7 @@ export function CleanupPanel({ asset }: Props) {
         <Metric label="候选项" value={plan ? `${plan.candidates.length} 项` : '-'} />
         <Metric label="已选择" value={`${selectedIds.length} 项`} />
         <Metric label="选中体积" value={formatBytes(selectedBytes)} />
-        <Metric label="阻断项" value={plan ? `${plan.blockers.length} 项` : '-'} />
+        <Metric label="仅分析" value={plan ? `${analysisOnlyCount} 项` : '-'} />
       </div>
 
       {plan?.blockers.map((item) => (
@@ -144,11 +157,14 @@ export function CleanupPanel({ asset }: Props) {
         <div className="governance-card cleanup-card">
           <div className="card-title"><Trash2 size={15} /> 清理候选</div>
           <div className="cleanup-list">
-            {plan.candidates.map((candidate) => (
-              <label className="cleanup-row" key={candidate.id}>
+            {plan.candidates.map((candidate) => {
+              const analysisOnly = candidate.action === 'analyze_only';
+              return (
+              <label className={clsx('cleanup-row', analysisOnly && 'cleanup-analysis-only')} key={candidate.id}>
                 <input
                   type="checkbox"
                   checked={selectedIds.includes(candidate.id)}
+                  disabled={analysisOnly}
                   onChange={() => toggle(candidate.id)}
                 />
                 <span className={clsx('cleanup-kind', `cleanup-${candidate.kind}`)}>
@@ -157,10 +173,13 @@ export function CleanupPanel({ asset }: Props) {
                 <span className="cleanup-info">
                   <strong>{candidate.label}</strong>
                   <code>{candidate.path}</code>
+                  <small>{candidate.confidence.reasons[0]}</small>
+                  <small>{candidate.warnings[0]}</small>
                 </span>
                 <span className="cleanup-size">{formatBytes(candidate.estimated_bytes)}</span>
               </label>
-            ))}
+              );
+            })}
           </div>
           <div className="plan-meta">
             <span>已选择 {selectedIds.length} 项</span>
@@ -172,7 +191,7 @@ export function CleanupPanel({ asset }: Props) {
             onClick={execute}
             disabled={busy === 'execute' || selectedIds.length === 0 || plan.blockers.length > 0}
           >
-            <Check size={14} /> {busy === 'execute' ? '清理中' : '清理'}
+            <Check size={14} /> {busy === 'execute' ? '处理中' : '清理已选项'}
           </button>
         </div>
       )}
@@ -180,7 +199,7 @@ export function CleanupPanel({ asset }: Props) {
       {plan && plan.candidates.length === 0 && plan.blockers.length === 0 && (
         <div className="governance-card">
           <div className="card-title"><Check size={15} /> 未发现可清理项</div>
-          <p>没有命中缓存、日志或临时目录。</p>
+          <p>没有命中可安全处理的缓存、日志、临时文件或附属文档。</p>
         </div>
       )}
 
@@ -189,10 +208,11 @@ export function CleanupPanel({ asset }: Props) {
           <div className="card-title"><Check size={15} /> 清理结果</div>
           <div className="big-state support-safe">{formatBytes(result.removed_bytes)}</div>
           <p>{formatTime(result.completed_at)} 完成，成功 {result.items.filter((item) => item.removed).length} 项。</p>
+          {result.recovery_note && <p className="muted">{result.recovery_note}</p>}
         </div>
       )}
 
-      {err && <div className="rail-error">{err}</div>}
+      {err && <div className="rail-error" role="status" aria-live="polite">{err}</div>}
     </section>
   );
 }

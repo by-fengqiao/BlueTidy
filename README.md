@@ -1,182 +1,217 @@
-# BlueTidy
+<p align="center">
+  <img src="apps/desktop/src/assets/bluetidy-logo.png" width="128" alt="BlueTidy logo">
+</p>
 
-Languages: [简体中文](#简体中文) | [English](#english) | [日本語](#日本語) | [한국어](#한국어)
+<h1 align="center">BlueTidy</h1>
 
-![BlueTidy dashboard](output/playwright/bluetidy-handdrawn-dashboard.png)
+<p align="center">先看清空间，再安全处理。</p>
 
-## 简体中文
+<p align="center">
+  面向 Windows 的磁盘空间分析、软件资产治理与可回滚迁移工具。
+</p>
 
-BlueTidy 是一款面向 Windows 的软件搬家与清理工具。它会扫描本机软件资产，优先找出 C 盘上可迁移的软件，生成可解释的迁移计划，并用原路径目录联接保持软件兼容；同时也能分析软件目录内的缓存、日志和临时目录，辅助安全瘦身。
+<p align="center">
+  <a href="https://github.com/by-fengqiao/BlueTidy/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/by-fengqiao/BlueTidy/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/by-fengqiao/BlueTidy/releases/tag/v0.2.0"><img alt="Release" src="https://img.shields.io/github/v/release/by-fengqiao/BlueTidy?include_prereleases&sort=semver"></a>
+  <a href="LICENSE.md"><img alt="MIT License" src="https://img.shields.io/github/license/by-fengqiao/BlueTidy"></a>
+  <img alt="Windows 10 and 11" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4">
+</p>
 
-当前仓库配置版本：`0.1.0`。许可证：MIT，见 [LICENSE.md](LICENSE.md)。
+<p align="center">
+  <img src="docs/assets/screenshots/application-mode.png" width="1000" alt="BlueTidy 应用模式首页">
+  <br>
+  <sub>应用模式首页：扫描软件资产后，再根据空间收益和风险决定是否处理。</sub>
+</p>
 
-### 主要功能
+> [!IMPORTANT]
+> BlueTidy `0.2.0` 仍是 Preview。安装包尚未签名，磁盘扫描采用安全目录遍历，速度不等同于基于 MFT 的成熟磁盘分析器。请先在非关键目录、小体量数据上验证，再处理重要软件或文件夹。
 
-- 首页概览：展示已识别体积、C 盘可迁出空间、待瘦身资产、受限资产和可回滚事务。
-- 软件资产库：从注册表、开始菜单、winget、Scoop、Steam、Epic、Xbox、Microsoft Store / MSIX 等来源识别软件。
-- C 盘优先治理：标记位于系统盘的软件，按预计体积和迁移能力排序。
-- 迁移计划：在真实操作前检查源目录、目标目录、剩余空间、权限需求、运行中进程和安全边界。
-- 真实迁移：移动支持的 MSI / EXE 软件目录，并在原路径创建目录联接以保持兼容。
-- 事务回滚：记录迁移事务，可将已提交事务恢复到原安装目录。
-- 软件瘦身：只分析软件安装目录内的 `cache`、`logs`、`temp` 等可识别目录。
-- 批量队列：支持多选资产，先预检，再串行执行迁移或瘦身。
-- TidyPilot：可使用本地规则，也可接入 OpenAI 兼容接口解释风险和下一步。
-- 多语言界面：当前支持简体中文和 English 设置。
+## 它解决什么问题
 
-### 界面预览
+系统盘满了，真正麻烦的通常不是“删一个大文件”，而是两个判断：空间到底被谁占了，以及哪些东西可以动。
 
-![Dashboard](output/playwright/bluetidy-handdrawn-dashboard.png)
+BlueTidy 把这两类任务拆成两个模式：
 
-![Assets](output/playwright/bluetidy-handdrawn-assets.png)
+| 模式 | 适合做什么 | 工作区 |
+| --- | --- | --- |
+| 文件夹模式 | 找出空间去哪了，再决定是否迁移某个数据目录 | 左侧按占用排序的目录树，中间矩形图、排行和快照变化，右侧显示风险、解释与迁移计划 |
+| 应用模式 | 判断某个软件能否清理、迁移或回滚 | 左侧软件资产库，中间查看安装证据与占用，右侧完成预检、迁移、清理和回滚 |
 
-![Migration](output/playwright/bluetidy-handdrawn-migration.png)
+首页只保留一个主任务：释放 C 盘空间。它汇总预计可迁移容量、可安全清理项目和高风险资产，并提供“分析磁盘空间”“治理软件资产”两个入口。
 
-![Batch queue](output/playwright/bluetidy-handdrawn-batch.png)
+## 已实现
 
-### 安全边界
+### 文件夹模式
 
-- 没有可信安装目录的软件不会执行真实迁移。
-- Windows、System32、SysWOW64、Drivers、WindowsApps 等系统路径会被阻断。
-- 目标目录必须存在，且不能位于源安装目录内部。
-- 目标目录已存在或目标卷空间不足时会阻断迁移。
-- 迁移和清理使用单操作锁，避免并发文件写入互相踩踏。
-- 事务日志使用 JSONL 保存，并支持按大小轮转与保留归档。
-- 清理只删除候选目录内容，不卸载软件，不扫描或删除任意用户文件。
-- 清理遇到目录联接或符号链接会跳过，避免误删边界外数据。
+- 可选择磁盘根目录或任意可访问文件夹进行扫描。
+- 同时显示文件逻辑大小与实际磁盘占用；遇到无权限目录会记录问题，不会静默算成 `0 B`。
+- 首次扫描建立完整目录缓存。展开左侧文件树或进入子目录时，不需要再次访问磁盘。
+- 支持矩形图、占用排行、名称/路径搜索和 CSV 导出。
+- 同一路径的扫描结果会保存为快照，可比较新增、删除、增长和缩小的项目。
+- 扫描可取消。未完整扫描的结果会明确标记，不适合作为危险操作的依据。
 
-### 项目结构
+磁盘分析与文件夹迁移的权限不同。分析可以从磁盘根目录开始；迁移只接受当前用户目录中的具体子文件夹，并拒绝整个用户目录、`AppData` 根目录、`OneDrive` 根目录、文件和已有链接。
 
-```text
-.
-├─ apps/desktop                 # Tauri 2 + React 桌面应用
-│  ├─ src                       # 前端 UI、状态、API 封装
-│  └─ src-tauri                 # Tauri 命令、配置、打包入口
-├─ crates/asset-model           # 共享数据结构
-├─ crates/collector             # Windows 软件资产采集与风险评估
-├─ crates/migrator              # 迁移、联接、清理、事务与回滚
-├─ crates/advisor               # 本地规则与 OpenAI 兼容顾问
-└─ crates/smoke                 # 冒烟验证入口
-```
+### 应用模式
 
-### 开发
+- 从卸载注册表、开始菜单、winget、Scoop、Steam、Epic、Xbox 和 Microsoft Store / MSIX 等来源发现软件资产。
+- 展示安装位置、来源证据、预计占用、迁移可信度、警告和阻断项。
+- 为传统 MSI / EXE 安装目录生成预检计划。预检通过后，将目录移到目标磁盘，并在原路径创建 Windows 目录联接。
+- 迁移记录写入事务日志。满足回滚条件时，可以把目录恢复到原位置。
+- 识别安装目录内的缓存、日志和临时目录。文档、示例与离线帮助默认不选中，确认后移入 Windows 回收站。
+- 语言包当前只做占用分析。无法确认当前语言和回退语言时，BlueTidy 不提供删除按钮。
+- 支持多选资产、统一预检和串行执行，避免多个文件操作同时修改磁盘。
+
+Microsoft Store 应用、驱动、服务、系统组件，以及缺少可信安装目录的软件不会被强行迁移。“扫描到了”不等于“可以搬”。
+
+### TidyPilot
+
+TidyPilot 默认使用本地规则，不需要联网。项目内置了 5 组提示词：快速评估、C 盘迁移判断、瘦身清理、风险复核和回滚解释。
+
+你也可以配置兼容 OpenAI `chat/completions` 的接口、模型和 API Key。启用后，BlueTidy 发送软件名称、版本、安装路径、来源、容量和本地风险结论，不发送文件内容。AI 只负责解释，不能绕过本地预检、保护路径或运行进程阻断。
+
+## 安全边界
+
+执行迁移或清理前，BlueTidy 会检查：
+
+- 阻止 `Windows`、`System32`、`SysWOW64`、`Drivers`、`WindowsApps` 等受保护路径。
+- 阻止源目录中的目录联接、符号链接和其他重解析点，避免操作越过用户选择的边界。
+- 目标目录必须存在，不能位于源目录内部，也不能提前占用计划目标路径。
+- 检查目标卷剩余空间；检测到相关进程仍在运行时阻止迁移。
+- 同卷优先使用重命名；跨卷复制完成后核对文件数、目录数与总字节，校验通过前不删除源目录。
+- 跨卷复制尽量保留权限和文件时间戳。若目录联接创建失败，会尝试自动恢复。
+- 回滚前核对原路径确实是 BlueTidy 事务记录中的联接，并验证它指向记录的目标目录。
+- 清理只处理计划中列出的候选项。缓存、日志和临时目录会直接清理；文档类候选项进入回收站；语言包只分析。
+- 迁移、清理和事务日志写入使用单操作锁，防止并发修改互相覆盖。
+
+这些检查能减少误操作，但不能代替备份。数据库、虚拟机、同步盘、开发环境和仍在写入的数据目录，迁移前应先退出相关程序并自行留存备份。
+
+## 安装
+
+### 运行要求
+
+- Windows 10 或 Windows 11，x64
+- 原路径所在卷需要支持 NTFS 目录联接，目标必须是本机目录；网络共享不受支持
+- Microsoft Edge WebView2 Runtime
+- 某些受权限保护的安装目录需要以管理员身份运行
+
+### 安装版
+
+从 [`v0.2.0 Preview` 发布页](https://github.com/by-fengqiao/BlueTidy/releases/tag/v0.2.0)下载对应版本：
+
+- [`BlueTidy_0.2.0_x64-setup.exe`](https://github.com/by-fengqiao/BlueTidy/releases/download/v0.2.0/BlueTidy_0.2.0_x64-setup.exe)：常规安装程序
+- [`BlueTidy_0.2.0_x64_en-US.msi`](https://github.com/by-fengqiao/BlueTidy/releases/download/v0.2.0/BlueTidy_0.2.0_x64_en-US.msi)：MSI 安装包
+- [`BlueTidy_0.2.0_x64_Portable.zip`](https://github.com/by-fengqiao/BlueTidy/releases/download/v0.2.0/BlueTidy_0.2.0_x64_Portable.zip)：便携版
+- [`SHA256SUMS.txt`](https://github.com/by-fengqiao/BlueTidy/releases/download/v0.2.0/SHA256SUMS.txt)：发布文件校验和
+
+Preview 构建未签名，Windows SmartScreen 可能显示警告。请先核对发布页提供的 SHA-256，再决定是否运行。不要从第三方下载站获取安装包。
+
+### 便携版
+
+解压便携版，运行 `BlueTidy-Portable.cmd`。不要直接双击 `BlueTidy.exe`，否则设置和事务记录不会固定保存在便携目录。
+
+便携版把运行数据写入同目录的 `Data` 文件夹，便于整体移动和备份。
+
+## 第一次使用
+
+1. 在首页选择“分析磁盘空间”，扫描 C 盘或某个大目录。
+2. 先看左侧占用树和中间排行。扫描存在受限项目时，展开问题清单确认缺失范围。
+3. 如果要迁移普通数据，选择当前用户目录中的具体子文件夹，再生成迁移计划。
+4. 如果要处理软件，切换到应用模式并扫描资产；只处理预检通过的项目。
+5. 迁移后先启动软件或打开文件验证。事务确认无误前，不要手动删除目标目录或原路径联接。
+
+更完整的操作说明见 [使用指南](docs/USER_GUIDE.md)。PDF 版随安装包一起发布，可从 [`v0.2.0` 发布页](https://github.com/by-fengqiao/BlueTidy/releases/tag/v0.2.0)下载。
+
+## 数据与隐私
+
+安装版默认把设置、事务记录和文件夹扫描快照保存在 `%APPDATA%\BlueTidy`。便携版使用自身目录下的 `Data`。也可以在启动前设置 `BLUETIDY_DATA_DIR`，把这些文件统一放到指定目录。
+
+> [!WARNING]
+> AI 接口的 API Key 当前以明文写入 BlueTidy 设置文件。Preview 阶段请使用权限和额度受限的独立 Key，不要复用高价值凭据。不要把设置文件、事务日志或扫描快照直接上传到公开 Issue，它们可能包含本机路径和软件清单。
+
+未配置外部 AI 时，TidyPilot 只运行本地规则。配置接口后，请同时阅读对应服务商的数据处理政策。
+
+## 从源码运行
+
+需要 Rust stable、Node.js 20+、pnpm 10+、Windows C++ 构建工具和 WebView2 开发环境。
 
 ```powershell
 pnpm install
-pnpm dev
 pnpm tauri dev
+```
+
+`pnpm dev` 只启动浏览器界面。浏览器预览不返回模拟业务数据，扫描、迁移和清理必须在 Tauri 桌面运行时中使用。
+
+### 检查与打包
+
+```powershell
+pnpm build
 cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
 pnpm tauri build
 ```
 
-打包产物通常位于：
+桌面安装包通常生成在：
 
 ```text
 target/release/bundle/nsis/
 target/release/bundle/msi/
 ```
 
----
+CI 会检查 Rust 格式、工作区测试、Clippy、前端生产构建和 README 本地链接。现有测试覆盖采集解析、风险判断、迁移与回滚流程、事务日志和清理候选规则，但仍不能替代真实 Windows 设备上的大容量与异常断电测试。
 
-## English
+## 项目结构
 
-BlueTidy is a Windows desktop utility for software moving, disk relief, and safe cleanup. It scans local software assets, highlights movable applications on the system drive, builds explainable migration plans, moves supported MSI / EXE applications, keeps compatibility with directory junctions, and records rollback transactions.
-
-Repository-configured version: `0.1.0`. License: MIT, see [LICENSE.md](LICENSE.md).
-
-### Features
-
-- Dashboard for system-drive relief, cleanup readiness, blocked assets, and rollback status.
-- Asset discovery from Registry uninstall entries, Start Menu shortcuts, winget, Scoop, Steam, Epic, Xbox, and Microsoft Store / MSIX sources.
-- C-drive-first workflow with estimated movable size.
-- Preflight migration plans with source, target, free-space, permission, process, and safety-boundary checks.
-- Real migration with original-path junctions.
-- Transaction history and rollback.
-- Install-directory-only cleanup for cache, log, and temporary folders.
-- Batch queue with preflight before serial execution.
-- TidyPilot advisor with local rules or an OpenAI-compatible endpoint.
-- UI locale setting for Simplified Chinese and English.
-
-### Screenshots
-
-![Dashboard](output/playwright/bluetidy-handdrawn-dashboard.png)
-
-![Assets](output/playwright/bluetidy-handdrawn-assets.png)
-
-![Migration](output/playwright/bluetidy-handdrawn-migration.png)
-
-![Batch queue](output/playwright/bluetidy-handdrawn-batch.png)
-
-### Safety Model
-
-- Assets without a trusted install directory are not moved.
-- Windows, System32, SysWOW64, Drivers, WindowsApps, and similar protected paths are blocked.
-- The target root must exist and must not be inside the source directory.
-- Existing target directories and insufficient target-volume space block migration.
-- File-changing operations use a single operation lock.
-- Transaction history is stored as JSONL with log rotation and archive pruning.
-- Cleanup only removes contents of detected candidate folders inside the install directory.
-- Reparse points and symlinks are skipped during cleanup.
-
-### Development
-
-```powershell
-pnpm install
-pnpm dev
-pnpm tauri dev
-cargo test --workspace
-pnpm tauri build
+```text
+.
+├─ apps/desktop/
+│  ├─ src/                    # React 界面、模式工作区和 Tauri API 封装
+│  └─ src-tauri/              # 桌面入口、磁盘扫描、快照和命令层
+├─ crates/asset-model/        # 共享数据结构
+├─ crates/collector/          # Windows 软件资产采集与风险评估
+├─ crates/migrator/           # 预检、迁移、清理、事务与回滚
+├─ crates/advisor/            # 本地规则、内置提示词与兼容 API 接入
+├─ crates/smoke/              # 独立冒烟流程
+├─ docs/                      # 使用指南与发布检查表
+└─ packaging/                 # 便携版启动脚本和说明
 ```
 
----
+## 已知限制
 
-## 日本語
+- 目录扫描尚未使用 NTFS MFT。面对百万级文件时，速度可能明显慢于 WizTree 一类工具。
+- 安装程序未签名，也没有自动更新通道；当前版本只适合 Preview 测试。
+- 真实应用兼容性白名单仍需扩大。不要假设所有传统桌面软件都能通过目录联接正常工作。
+- 当前版本未在预检中主动识别源卷和目标卷文件系统；NTFS、exFAT、HDD 与 SSD 的组合仍需建立公开实测矩阵。
+- 文件夹迁移只允许当前用户目录里的具体子文件夹；磁盘根目录和系统目录只能用于分析，不能整体迁移。
+- 当前正式界面语言为简体中文。英文文案尚未达到完整发布标准。
+- API Key 仍以明文保存在本地设置文件，尚未接入 Windows Credential Manager。
 
-BlueTidy は Windows 向けのソフトウェア移動・容量整理ツールです。ローカルのソフトウェア資産をスキャンし、システムドライブ上で移動可能なアプリを優先表示します。移動前に説明可能な計画を作成し、対応する MSI / EXE アプリを移動し、元のパスにはディレクトリジャンクションを作成して互換性を保ちます。移動履歴はトランザクションとして保存され、必要に応じてロールバックできます。
+版本变化见 [CHANGELOG.md](CHANGELOG.md)。正式公开发布前的外部条件与验证范围见 [发布检查表](docs/RELEASE_CHECKLIST.md)。
 
-リポジトリ設定上のバージョン：`0.1.0`。ライセンス：MIT。詳細は [LICENSE.md](LICENSE.md) を参照してください。
+## 获取帮助与参与
 
-### 機能
+- 使用问题和可公开复现的 Bug：使用 [Issue 模板](https://github.com/by-fengqiao/BlueTidy/issues/new/choose)
+- 使用经验和想法：前往 [Discussions](https://github.com/by-fengqiao/BlueTidy/discussions)
+- 路径越界、错误删除或凭据泄露：按 [SECURITY.md](SECURITY.md) 私密报告
+- 提交代码：先阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 和 [社区行为准则](CODE_OF_CONDUCT.md)
 
-- ダッシュボードで C ドライブの解放候補、クリーンアップ候補、制限された資産、ロールバック可能な履歴を確認。
-- Registry、Start Menu、winget、Scoop、Steam、Epic、Xbox、Microsoft Store / MSIX などから資産を検出。
-- 移動前にソース、ターゲット、空き容量、権限、実行中プロセス、安全境界を確認。
-- ディレクトリ移動と元パスのジャンクション作成。
-- トランザクション履歴とロールバック。
-- インストールディレクトリ内のキャッシュ、ログ、一時フォルダのみを対象にしたクリーンアップ。
-- 複数資産のバッチキュー。
-- ローカルルールまたは OpenAI 互換 API を使う TidyPilot アドバイザー。
+项目由 [@by-fengqiao](https://github.com/by-fengqiao) 维护。提交问题时请写明 BlueTidy 版本、Windows 版本、源卷与目标卷文件系统和复现步骤，并先移除日志与截图中的用户名、私人路径、软件清单和 Token。
 
-### 安全方針
+## 设计参考
 
-- 信頼できるインストールディレクトリがない資産は移動しません。
-- システム関連パスはブロックされます。
-- ターゲットは存在する必要があり、ソースディレクトリの内部には置けません。
-- クリーンアップでは検出された候補フォルダの中身だけを削除します。
-- ジャンクションやシンボリックリンクは削除対象から除外します。
+文件夹模式的占用排序、可展开目录树和三栏工作台参考了 PinkBin 的交互思路。BlueTidy 的软件资产采集、迁移预检、事务记录和回滚由本项目独立实现；本项目与 PinkBin 没有隶属关系。
 
----
+## 开源协议
 
-## 한국어
+BlueTidy 使用 MIT License。你可以使用、复制、修改、合并、发布、分发、再许可和销售本软件，但必须在副本或主要部分中保留版权声明与许可声明。软件按原样提供，不附带担保。
 
-BlueTidy는 Windows용 소프트웨어 이동 및 정리 도구입니다. 로컬 소프트웨어 자산을 스캔하고, 시스템 드라이브에서 옮길 수 있는 앱을 우선적으로 보여 주며, 실행 전에 설명 가능한 마이그레이션 계획을 만듭니다. 지원되는 MSI / EXE 앱은 대상 위치로 이동하고 원래 경로에는 디렉터리 정션을 만들어 호환성을 유지합니다. 작업 기록은 트랜잭션으로 저장되어 필요할 때 롤백할 수 있습니다.
+- [MIT License 英文法律正文](LICENSE.md)
+- [简体中文导读与参考译文](LICENSE.zh-CN.md)
 
-저장소 설정 기준 버전: `0.1.0`. 라이선스: MIT, [LICENSE.md](LICENSE.md)를 참고하세요.
+如英文正文与中文参考内容存在差异，以 [LICENSE.md](LICENSE.md) 为准。
 
-### 기능
+## English summary
 
-- 대시보드에서 C 드라이브 이동 후보, 정리 후보, 제한된 자산, 롤백 가능한 작업을 확인.
-- Registry, Start Menu, winget, Scoop, Steam, Epic, Xbox, Microsoft Store / MSIX 소스에서 자산 탐지.
-- 소스, 대상, 남은 공간, 권한, 실행 중 프로세스, 보호 경계를 사전 점검.
-- 디렉터리 이동과 원래 경로 정션 생성.
-- 트랜잭션 기록과 롤백.
-- 설치 디렉터리 안의 캐시, 로그, 임시 폴더만 대상으로 하는 정리.
-- 여러 자산을 위한 배치 큐.
-- 로컬 규칙 또는 OpenAI 호환 API를 사용하는 TidyPilot 어드바이저.
+BlueTidy is a Windows desktop utility for disk-space analysis, software asset governance, cautious cleanup, and reversible directory migration. Folder mode provides a size-sorted tree, treemap, ranking, CSV export, and persistent snapshot comparison. Application mode discovers installed software, explains migration evidence and risk, preflights supported MSI/EXE directories, moves them with Windows junctions, and records rollback transactions.
 
-### 안전 모델
-
-- 신뢰할 수 있는 설치 디렉터리가 없는 자산은 이동하지 않습니다.
-- Windows, System32, SysWOW64, Drivers, WindowsApps 같은 보호 경로는 차단됩니다.
-- 대상 루트는 존재해야 하며 소스 디렉터리 내부일 수 없습니다.
-- 정리는 감지된 후보 폴더 내부 내용만 삭제합니다.
-- 정션과 심볼릭 링크는 정리 대상에서 제외됩니다.
+Version `0.2.0` is a Preview build. Installers are unsigned, automatic updates are not enabled, and disk scanning currently uses directory traversal rather than NTFS MFT indexing. Download it from the [`v0.2.0` release](https://github.com/by-fengqiao/BlueTidy/releases/tag/v0.2.0) and see the [MIT License](LICENSE.md) before redistribution.

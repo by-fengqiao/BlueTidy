@@ -157,6 +157,18 @@ pub enum CleanupKind {
     Cache,
     Log,
     Temp,
+    Document,
+    Example,
+    OfflineHelp,
+    LanguagePack,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanupAction {
+    DeleteContents,
+    MoveToRecycleBin,
+    AnalyzeOnly,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -170,6 +182,9 @@ pub struct CleanupCandidate {
     pub estimated_bytes: u64,
     pub confidence: ConfidenceScore,
     pub warnings: Vec<String>,
+    pub action: CleanupAction,
+    pub default_selected: bool,
+    pub requires_manual_confirmation: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -196,6 +211,26 @@ pub struct CleanupResult {
     pub removed_bytes: u64,
     pub items: Vec<CleanupItemResult>,
     pub completed_at: DateTime<Utc>,
+    pub recovery_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanupTransactionStatus {
+    Committed,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CleanupTransaction {
+    pub id: String,
+    pub asset_id: String,
+    pub asset_name: String,
+    pub candidate: CleanupCandidate,
+    pub status: CleanupTransactionStatus,
+    pub recovery_hint: String,
+    pub created_at: DateTime<Utc>,
+    pub log: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
